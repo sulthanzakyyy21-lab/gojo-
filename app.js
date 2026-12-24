@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js";
-import { HollowPurpleVFX } from "./vfx.js";
-import { GestureController } from "./gesture.js";
+import { CursedAudio } from "./audio.js?v=3";
+import { HollowPurpleVFX } from "./vfx.js?v=3";
+import { GestureController } from "./gesture.js?v=3";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -148,39 +148,38 @@ async function openCameraStream(targetFacing) {
   stopCurrentStream();
 
   // Lighter resolution on mobile drastically speeds up MediaPipe inference
-  const videoConstraints = isMobile
-    ? {
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: 30 },
-        facingMode: { ideal: targetFacing },
-      }
-    : {
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 60, min: 30 },
-        facingMode: { ideal: targetFacing },
-      };
+  const baseVideo = isMobile
+    ? { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }
+    : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 30 } };
 
   let stream;
   try {
+    // Use exact facingMode first so iOS reliably switches between front & rear lenses
     stream = await navigator.mediaDevices.getUserMedia({
-      video: videoConstraints,
+      video: { ...baseVideo, facingMode: { exact: targetFacing } },
       audio: false,
     });
   } catch {
-    // Fallback without strict constraints if device rejects ideal facingMode
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: targetFacing },
-      audio: false,
-    });
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { ...baseVideo, facingMode: { ideal: targetFacing } },
+        audio: false,
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: false,
+      });
+    }
   }
 
   currentStream = stream;
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute("playsinline", "");
   video.srcObject = stream;
   await video.play();
 
-  // Detect actual facingMode reported by the camera track if available
   const trackSettings = stream.getVideoTracks()[0]?.getSettings?.();
   if (trackSettings && trackSettings.facingMode) {
     facingMode = trackSettings.facingMode === "environment" ? "environment" : "user";
@@ -215,6 +214,7 @@ async function flipCamera() {
   audio.unlock();
   switchingCam = true;
   btnFlip.disabled = true;
+  stateText.textContent = "Ganti kamera...";
 
   const nextFacing = facingMode === "user" ? "environment" : "user";
   try {
@@ -224,14 +224,15 @@ async function flipCamera() {
     await openCameraStream(nextFacing);
     await initMediaPipe();
     gesture.reset();
+    lastHudState = "";
     startOverlay.classList.add("hidden");
     if (!running) startLoop();
   } catch (err) {
     console.error("Gagal ganti kamera:", err);
-    // Try reverting back to previous camera if rear/front is unavailable (e.g. desktop webcam)
     try {
       await openCameraStream(facingMode);
     } catch {}
+    lastHudState = "";
   } finally {
     switchingCam = false;
     btnFlip.disabled = false;
@@ -503,9 +504,9 @@ btnMenu.addEventListener("click", (e) => {
 });
 
 // Close settings drawer when tapping anywhere outside
-document.addEventListener("pointerdown", (e) => {
+document.addEventListener("click", (e) => {
   if (!settingsDrawer.classList.contains("hidden")) {
-    if (!settingsDrawer.contains(e.target) && e.target !== btnMenu) {
+    if (!settingsDrawer.contains(e.target) && !btnMenu.contains(e.target)) {
       settingsDrawer.classList.add("hidden");
       btnMenu.classList.remove("active");
     }
