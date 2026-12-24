@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=14";
-import { HollowPurpleVFX } from "./vfx.js?v=14";
-import { GestureController } from "./gesture.js?v=14";
+import { CursedAudio } from "./audio.js?v=15";
+import { HollowPurpleVFX } from "./vfx.js?v=15";
+import { GestureController } from "./gesture.js?v=15";
 
 const viewport = document.getElementById("viewport");
 const video = document.getElementById("webcam");
@@ -204,7 +204,7 @@ async function initAI() {
     }, 12000);
 
     try {
-      worker = new Worker("./hand-worker.js?v=14");
+      worker = new Worker("./hand-worker.js?v=15");
       worker.onmessage = (e) => {
         const msg = e.data;
         if (!msg) return;

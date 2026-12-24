@@ -83,10 +83,19 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, hande
   const palm3D = hasWorld ? Math.max(0.04, dist3D(wLm[9], wLm[0])) : 0.08;
 
   /**
-   * True 3D curl-proof finger extension check (with 2D fallback).
+   * True 3D curl-proof finger extension check (with per-finger anatomical ratios & 2D fallback).
    * Only genuinely straight, extended fingers count as extended.
    */
-  const checkFinger = (mcpIdx, pipIdx, dipIdx, tipIdx) => {
+  const checkFinger = (
+    mcpIdx,
+    pipIdx,
+    dipIdx,
+    tipIdx,
+    minRatio3D,
+    minCosPip,
+    minCosDip,
+    minRatio2D
+  ) => {
     const mcp = lm[mcpIdx];
     const pip = lm[pipIdx];
     const tip = lm[tipIdx];
@@ -111,8 +120,12 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, hande
       const cosDip = dot3(v2, v3);
       const len3D = dist3D(wMcp, wTip);
       const lenRatio3D = len3D / palm3D;
+      const wWristDistOk =
+        dist3D(wLm[0], wTip) > dist3D(wLm[0], wPip) * 1.06 &&
+        dist3D(wLm[0], wTip) > dist3D(wLm[0], wMcp) * 1.18;
 
-      const extended = cosPip > 0.58 && cosDip > 0.48 && lenRatio3D > 0.65;
+      const extended =
+        wWristDistOk && cosPip > minCosPip && cosDip > minCosDip && lenRatio3D > minRatio3D;
 
       return {
         extended,
@@ -125,12 +138,12 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, hande
       };
     }
 
-    // Fallback: 2D joint straightness + distance ratios
+    // Fallback: 2D joint straightness + per-finger anatomical distance ratios
     const extended =
-      dTip > dPip * 1.2 &&
-      dTip > dMcp * 1.42 &&
-      len2D > handScale * 0.56 &&
-      straight2D > 0.5;
+      dTip > dPip * 1.14 &&
+      dTip > dMcp * 1.28 &&
+      len2D > handScale * minRatio2D &&
+      straight2D > 0.42;
 
     return {
       extended,
@@ -145,31 +158,22 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, hande
 
   let thumbExt;
   if (hasWorld) {
-    const t1 = normalize3(
-      wLm[3].x - wLm[2].x,
-      wLm[3].y - wLm[2].y,
-      wLm[3].z - wLm[2].z
-    );
-    const t2 = normalize3(
-      wLm[4].x - wLm[3].x,
-      wLm[4].y - wLm[3].y,
-      wLm[4].z - wLm[3].z
-    );
-    const thumbCos = dot3(t1, t2);
+    // Check thumb abduction from index & middle knuckles + wrist/pinky distance
+    // (allows natural outward-curved hitchhiker thumbs while rejecting tucked thumbs)
     thumbExt =
-      dist3D(wLm[4], wLm[17]) > dist3D(wLm[3], wLm[17]) * 1.1 &&
-      dist3D(wLm[4], wLm[5]) > palm3D * 0.4 &&
-      thumbCos > 0.42;
+      dist3D(wLm[4], wLm[17]) > dist3D(wLm[3], wLm[17]) * 1.06 &&
+      dist3D(wLm[4], wLm[5]) > palm3D * 0.33 &&
+      dist3D(wLm[4], wLm[9]) > palm3D * 0.44;
   } else {
     thumbExt =
-      dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.12 &&
-      dist2D(lm[4], indexMcp) > handScale * 0.36;
+      dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.08 &&
+      dist2D(lm[4], indexMcp) > handScale * 0.32;
   }
 
-  const index = checkFinger(5, 6, 7, 8);
-  const middle = checkFinger(9, 10, 11, 12);
-  const ring = checkFinger(13, 14, 15, 16);
-  const pinky = checkFinger(17, 18, 19, 20);
+  const index = checkFinger(5, 6, 7, 8, 0.64, 0.58, 0.46, 0.54);
+  const middle = checkFinger(9, 10, 11, 12, 0.64, 0.58, 0.46, 0.54);
+  const ring = checkFinger(13, 14, 15, 16, 0.54, 0.48, 0.32, 0.45);
+  const pinky = checkFinger(17, 18, 19, 20, 0.38, 0.44, 0.26, 0.33);
 
   // Anti-bleed guard between index and middle fingers
   let indexExt = index.extended;
@@ -623,7 +627,7 @@ export class GestureController {
         this.fiveFingerTimer = Math.max(0, this.fiveFingerTimer - dt * 2);
       }
 
-      if (this.fiveFingerTimer >= 0.08 && this.purple.charge >= 0.25) {
+      if (this.fiveFingerTimer >= 0.055 && this.purple.charge >= 0.25) {
         this._launchOrb("purple", this.purple.x, this.purple.y, awayAimMode);
       }
       return;
@@ -658,33 +662,53 @@ export class GestureController {
       return;
     }
 
-    // 3. Universal strict 5-finger-open throw for armed single RED or BLUE
-    if (hand.isFiveFingersOpen && this.armedSingleType && this.armedSingleTimer > 0) {
-      this.fiveFingerTimer += dt;
-      this.armedSingleTimer = Math.max(this.armedSingleTimer, 0.2);
-
-      const isBlue = this.armedSingleType === "blue";
-      const orb = isBlue ? this.blue : this.red;
-      const other = isBlue ? this.red : this.blue;
-      orb.active = true;
-      other.active = false;
-      this.state = isBlue ? "BLUE" : "RED";
-      const floatGap = orb.radius * 1.65 + hand.handScale * 0.24;
-      this._trackOrb(orb, hand.palmCenter.x, hand.topY - floatGap, dt);
-
-      if (this.fiveFingerTimer >= 0.06) {
-        this._launchOrb(this.armedSingleType, orb.x, orb.y, awayAimMode);
-      }
-      return;
-    } else if (!hand.isFiveFingersOpen) {
-      this.fiveFingerTimer = 0;
-    }
-
-    // Determine raw candidate pose for debounce/hysteresis
+    // Determine raw candidate pose early so opening 1->3/4->5 fingers never drops the orb
     const isLeftHand = hand.physicalHand === "Left";
     const isDualPose = hand.indexExt && hand.middleExt && !hand.ringExt && !hand.pinkyExt;
     const singleIndex = hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt;
     const singleMiddle = hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt;
+
+    // 3. Universal strict 5-finger-open throw & mid-open retention for armed single RED or BLUE
+    if (this.armedSingleType && this.armedSingleTimer > 0) {
+      if (hand.isFiveFingersOpen) {
+        this.fiveFingerTimer += dt;
+        this.armedSingleTimer = 0.5;
+
+        const isBlue = this.armedSingleType === "blue";
+        const orb = isBlue ? this.blue : this.red;
+        const other = isBlue ? this.red : this.blue;
+        orb.active = true;
+        other.active = false;
+        this.state = isBlue ? "BLUE" : "RED";
+        const floatGap = orb.radius * 1.65 + hand.handScale * 0.24;
+        this._trackOrb(orb, hand.palmCenter.x, hand.topY - floatGap, dt);
+
+        if (this.fiveFingerTimer >= 0.045) {
+          this._launchOrb(this.armedSingleType, orb.x, orb.y, awayAimMode);
+        }
+        return;
+      }
+
+      if (hand.extendedCount >= 3 && !isDualPose) {
+        // Mid-motion opening hand from 1 finger toward 5 fingers: keep armed orb alive!
+        this.fiveFingerTimer = 0;
+        this.armedSingleTimer = Math.max(this.armedSingleTimer, 0.6);
+
+        const isBlue = this.armedSingleType === "blue";
+        const orb = isBlue ? this.blue : this.red;
+        const other = isBlue ? this.red : this.blue;
+        orb.active = true;
+        other.active = false;
+        this.state = isBlue ? "BLUE" : "RED";
+        const floatGap = orb.radius * 1.65 + hand.handScale * 0.24;
+        this._trackOrb(orb, hand.palmCenter.x, hand.topY - floatGap, dt);
+        return;
+      }
+
+      this.fiveFingerTimer = 0;
+    } else if (!hand.isFiveFingersOpen) {
+      this.fiveFingerTimer = 0;
+    }
 
     let candidate = "IDLE";
     if (isDualPose) {
@@ -732,7 +756,7 @@ export class GestureController {
       this.closeness = Math.max(0, Math.min(1, norm));
       this.dualTimer += dt;
 
-      if (this.dualTimer >= 0.22) {
+      if (this.dualTimer >= 0.2) {
         this.armedSingleType = null;
         this.armedSingleTimer = 0;
       }
@@ -769,14 +793,16 @@ export class GestureController {
       orb.hold += dt;
       this.state = effectivePose;
 
-      if (orb.hold >= 0.18) {
+      if (orb.hold >= 0.14) {
         this.armedSingleType = type;
-        this.armedSingleTimer = 0.45;
+        this.armedSingleTimer = 0.9;
       }
       return;
     }
 
     // Closed fist or unrecognized pose -> clean IDLE (only before Purple!)
+    this.armedSingleType = null;
+    this.armedSingleTimer = 0;
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
