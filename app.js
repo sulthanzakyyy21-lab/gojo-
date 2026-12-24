@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=8";
-import { HollowPurpleVFX } from "./vfx.js?v=8";
-import { GestureController } from "./gesture.js?v=8";
+import { CursedAudio } from "./audio.js?v=9";
+import { HollowPurpleVFX } from "./vfx.js?v=9";
+import { GestureController } from "./gesture.js?v=9";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -86,7 +86,7 @@ function updateModeLabels(mode) {
       "Jari ke Atas=Tahan • Arahkan ke Kamera=Lempar Merah/Biru • Rapatkan=Ungu • Buka 5 Jari/Bidik=Tembak Ungu";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Tangan 1=Merah • Tangan 2=Biru (Terkunci) • Dekatkan=Ungu • Buka/Bidik=Tembak Ungu!";
+      "Rapatkan 2 Tangan di Tengah = Auto Gojo Seal (2 Bola Besar → Ungu → Meledak!) • Pisah Tangan = Manual";
   } else {
     drawerGuide.textContent =
       "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar Penuh Layar!";
@@ -345,19 +345,22 @@ function updateHUD(state) {
   if (state === lastHudState) return;
   lastHudState = state;
 
-  statePill.className = "state-pill state-" + state.toLowerCase();
-  trackRed.classList.toggle("active", state === "RED" || state === "DUAL");
-  trackBlue.classList.toggle("active", state === "BLUE" || state === "DUAL");
+  const pillClass = state === "SEAL_SUMMON" ? "dual" : state.toLowerCase();
+  statePill.className = "state-pill state-" + pillClass;
+  trackRed.classList.toggle("active", state === "RED" || state === "DUAL" || state === "SEAL_SUMMON");
+  trackBlue.classList.toggle("active", state === "BLUE" || state === "DUAL" || state === "SEAL_SUMMON");
   trackPurple.classList.toggle("active", state === "MERGING" || state === "PURPLE");
   trackFire.classList.toggle("active", state === "FIRE");
 
   if (state === "IDLE") {
     stateText.textContent =
       gesture.mode === "two-hand"
-        ? "Angkat 2 Tangan"
+        ? "Rapatkan 2 Tangan (Seal) / Pisah"
         : gesture.mode === "demo"
         ? "Sentuh Layar"
         : "Angkat Telunjuk / Tengah";
+  } else if (state === "SEAL_SUMMON") {
+    stateText.textContent = "⚡ GOJO SEAL — Red & Blue!";
   } else if (state === "RED") {
     stateText.textContent =
       gesture.mode === "two-hand"
@@ -457,7 +460,14 @@ function startLoop() {
       : null;
 
     // Update VFX simulation
-    const targetVignette = state === "PURPLE" || state === "MERGING" ? 0.9 : state === "DUAL" ? 0.35 : 0;
+    const targetVignette =
+      state === "PURPLE" || state === "MERGING"
+        ? 0.9
+        : state === "SEAL_SUMMON"
+        ? 0.65
+        : state === "DUAL"
+        ? 0.35
+        : 0;
     vfx.update(dt, targetVignette, handAnchor);
 
     // Render pass

@@ -172,6 +172,11 @@ export class GestureController {
     this.fireCooldown = 0;
     this.lostHandTimer = 0;
 
+    // Gojo 2-Hand Clasped Seal ("Sepertinya aku akan sedikit kasar") auto-sequence state
+    this.wasWideDual = false;
+    this.sealHoldTimer = 0;
+    this.seal = null; // { phase: "summon"|"converge"|"purple", age, cx, cy, startSep, orbR }
+
     // Demo mouse state
     this.demo = {
       x: 400,
@@ -204,6 +209,9 @@ export class GestureController {
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
+    this.wasWideDual = false;
+    this.sealHoldTimer = 0;
+    this.seal = null;
   }
 
   manualFire(w, h) {
@@ -255,6 +263,9 @@ export class GestureController {
     if (type === "purple") this.purple.alpha = 0;
 
     this.closeness = 0;
+    this.wasWideDual = false;
+    this.sealHoldTimer = 0;
+    this.seal = null;
     if (this.onThrow) this.onThrow(type, x, y, 0, 0);
   }
 
@@ -323,7 +334,7 @@ export class GestureController {
     if (this.mode === "one-hand") {
       this._updateOneHand(dt, hands);
     } else {
-      this._updateTwoHand(dt, hands);
+      this._updateTwoHand(dt, hands, w, h);
     }
 
     this._fadeOrbs(dt);
@@ -483,7 +494,116 @@ export class GestureController {
     this.state = "IDLE";
   }
 
-  _updateTwoHand(dt, hands) {
+  _updateSealAuto(dt, hands, w, h) {
+    const s = this.seal;
+    s.age += dt;
+
+    // Smoothly track clasped hand center if visible, otherwise stay gracefully centered
+    if (hands.length >= 2) {
+      const tx = (hands[0].palmCenter.x + hands[1].palmCenter.x) * 0.5;
+      const ty = (hands[0].palmCenter.y + hands[1].palmCenter.y) * 0.5 - s.orbR * 0.35;
+      s.cx = lerp(s.cx, tx, Math.min(1, dt * 6));
+      s.cy = lerp(s.cy, ty, Math.min(1, dt * 6));
+    } else if (hands.length === 1) {
+      const tx = hands[0].palmCenter.x;
+      const ty = hands[0].palmCenter.y - s.orbR * 0.35;
+      s.cx = lerp(s.cx, tx, Math.min(1, dt * 4));
+      s.cy = lerp(s.cy, ty, Math.min(1, dt * 4));
+    }
+
+    const summonDur = 0.85;
+    const convergeDur = 1.25;
+    const purpleChargeDur = 0.85;
+
+    // Phase 1: Giant RED (right) & Giant BLUE (left) materialize with full-screen lightning!
+    if (s.phase === "summon") {
+      const p = Math.min(1, s.age / summonDur);
+      const ease = 1 - Math.pow(1 - p, 2.5);
+      const r = s.orbR * (0.25 + 0.75 * ease);
+
+      this.red.active = true;
+      this.blue.active = true;
+      this.purple.active = false;
+      this.red.radius = r;
+      this.blue.radius = r;
+      this.red.x = s.cx + s.startSep;
+      this.red.y = s.cy;
+      this.blue.x = s.cx - s.startSep;
+      this.blue.y = s.cy;
+      this.closeness = 0.15 + p * 0.25;
+      this.state = "SEAL_SUMMON";
+
+      if (s.age >= summonDur) {
+        s.phase = "converge";
+        s.age = 0;
+      }
+      return;
+    }
+
+    // Phase 2: Giant RED & BLUE automatically orbit/pull toward each other into the center!
+    if (s.phase === "converge") {
+      const p = Math.min(1, s.age / convergeDur);
+      const pullEase = Math.pow(p, 1.55);
+      const curSep = s.startSep * (1 - pullEase);
+      // Dramatic anime orbital arc as they spiral together
+      const swirlAngle = p * Math.PI * 0.85;
+      const offsetX = Math.cos(swirlAngle) * curSep;
+      const offsetY = Math.sin(swirlAngle) * curSep * 0.42;
+
+      this.red.active = true;
+      this.blue.active = true;
+      this.purple.active = false;
+      this.red.radius = s.orbR * (1 + p * 0.18);
+      this.blue.radius = s.orbR * (1 + p * 0.18);
+      this.red.x = s.cx + offsetX;
+      this.red.y = s.cy - offsetY;
+      this.blue.x = s.cx - offsetX;
+      this.blue.y = s.cy + offsetY;
+      this.closeness = 0.4 + p * 0.6;
+      this.state = "MERGING";
+
+      if (s.age >= convergeDur) {
+        this.red.active = false;
+        this.blue.active = false;
+        this.red.alpha = 0;
+        this.blue.alpha = 0;
+        this.purple.active = true;
+        this.purple.x = s.cx;
+        this.purple.y = s.cy;
+        this.purple.alpha = 1;
+        this.purple.radius = s.orbR * 1.45;
+        this.purple.charge = 0.25;
+        s.phase = "purple";
+        s.age = 0;
+        this.state = "PURPLE";
+        if (this.onMerge) this.onMerge(s.cx, s.cy);
+      }
+      return;
+    }
+
+    // Phase 3: Giant HOLLOW PURPLE charges in front of hands -> AUTO FIRES full-screen blast!
+    if (s.phase === "purple") {
+      const p = Math.min(1, s.age / purpleChargeDur);
+      this.purple.active = true;
+      this.purple.x = s.cx;
+      this.purple.y = s.cy;
+      this.purple.charge = 0.25 + p * 0.75;
+      this.purple.radius = s.orbR * (1.45 + p * 0.55);
+      this.state = "PURPLE";
+
+      if (s.age >= purpleChargeDur) {
+        this._launchOrb("purple", s.cx, s.cy);
+      }
+    }
+  }
+
+  _updateTwoHand(dt, hands, w, h) {
+    // Once Gojo Seal auto-sequence is triggered, commit smoothly all the way to explosion!
+    if (this.seal) {
+      this._updateSealAuto(dt, hands, w, h);
+      return;
+    }
+
     if (hands.length === 0) {
       this.lostHandTimer += dt;
       if (this.lostHandTimer > 0.35) {
@@ -501,6 +621,39 @@ export class GestureController {
     const orbScale = Math.max(22, Math.min(48, avgScale * 0.25));
     const getTip = (h) => (h.indexExt ? h.indexTip : h.middleExt ? h.middleTip : h.indexTip);
     const getMainFinger = (h) => (h.indexExt ? h.index : h.middle);
+
+    // 0. Detect Gojo Clasped 2-Hand Seal pose (hands brought together in front of chest/face from rest!)
+    if (h1 && h2 && this.state !== "PURPLE" && this.state !== "MERGING" && !this.wasWideDual) {
+      const palmGap = dist2D(h1.palmCenter, h2.palmCenter);
+      const wristGap = dist2D(h1.wrist, h2.wrist);
+      const handsTogether = palmGap <= avgScale * 1.55 || wristGap <= avgScale * 1.45;
+      const fingersUp = h1.extendedCount >= 1 || h2.extendedCount >= 1;
+
+      if (handsTogether && fingersUp) {
+        this.sealHoldTimer += dt;
+        // Brief 0.28s hold confirms intentional Gojo Seal pose -> launch automatic cinematic sequence!
+        if (this.sealHoldTimer >= 0.28) {
+          const minDim = Math.min(w, h);
+          const cx = (h1.palmCenter.x + h2.palmCenter.x) * 0.5;
+          const cy = Math.max(h * 0.28, Math.min(h * 0.65, (h1.palmCenter.y + h2.palmCenter.y) * 0.5 - 20));
+          this.seal = {
+            phase: "summon",
+            age: 0,
+            cx,
+            cy,
+            startSep: Math.min(w * 0.34, minDim * 0.42),
+            orbR: Math.max(42, Math.min(72, minDim * 0.115)),
+          };
+          this.sealHoldTimer = 0;
+          this._updateSealAuto(dt, hands, w, h);
+          return;
+        }
+      } else {
+        this.sealHoldTimer = Math.max(0, this.sealHoldTimer - dt * 2);
+      }
+    } else {
+      this.sealHoldTimer = 0;
+    }
 
     // 1. HOLLOW PURPLE -> ONLY Purple can be launched in Mode 2 Tangan (via Open Palm or aiming at camera!)
     if (this.state === "PURPLE") {
@@ -558,6 +711,17 @@ export class GestureController {
     const h2Active = h2 && (h2.indexExt || h2.middleExt);
 
     if (h1Active && h2Active) {
+      const palmGap = dist2D(h1.palmCenter, h2.palmCenter);
+      if (palmGap > avgScale * 1.65) {
+        this.wasWideDual = true;
+      }
+
+      // While user is holding hands clasped together for Seal trigger, don't prematurely trigger manual merge
+      if (!this.wasWideDual && palmGap <= avgScale * 1.55) {
+        this.state = "IDLE";
+        return;
+      }
+
       this.red.active = true;
       this.blue.active = true;
       this.red.radius = orbScale;
@@ -584,6 +748,7 @@ export class GestureController {
     }
 
     if (h1Active) {
+      this.wasWideDual = false;
       const isBlueOnly = h1.middleExt && !h1.indexExt;
       const orb = isBlueOnly ? this.blue : this.red;
       const other = isBlueOnly ? this.red : this.blue;
@@ -599,6 +764,7 @@ export class GestureController {
       return;
     }
 
+    this.wasWideDual = false;
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
