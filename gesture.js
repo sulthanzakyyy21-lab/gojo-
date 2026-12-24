@@ -282,8 +282,12 @@ export class GestureController {
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
 
-    // Gojo 2-Hand Clasped Seal auto-sequence state
+    // Gojo 2-Hand Clasped Seal auto-sequence state & anti-spam guards
     this.wasWideDual = false;
+    this.wideDualHoldTimer = 0;
+    this.recentTwoHandsTimer = 0;
+    this.requireTwoHandRelease = false;
+    this.releaseSpreadTimer = 0;
     this.sealHoldTimer = 0;
     this.seal = null;
 
@@ -325,6 +329,10 @@ export class GestureController {
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
     this.wasWideDual = false;
+    this.wideDualHoldTimer = 0;
+    this.recentTwoHandsTimer = 0;
+    this.requireTwoHandRelease = false;
+    this.releaseSpreadTimer = 0;
     this.sealHoldTimer = 0;
     this.seal = null;
     this.handTracks = [];
@@ -472,6 +480,13 @@ export class GestureController {
     if (type === "blue") this.blue.alpha = 0;
     if (type === "purple") this.purple.alpha = 0;
 
+    const wasTwoHandLaunch = Boolean(this.seal || this.purpleFromTwoHand || this.mode === "two-hand");
+    if (wasTwoHandLaunch) {
+      // Anti-spam latch: require user to separate or lower hands before another 2-hand Seal/merge!
+      this.requireTwoHandRelease = true;
+      this.releaseSpreadTimer = 0;
+    }
+
     this.closeness = 0;
     this.lostHandTimer = 0;
     this.poseCandidate = "IDLE";
@@ -482,6 +497,7 @@ export class GestureController {
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
     this.wasWideDual = false;
+    this.wideDualHoldTimer = 0;
     this.sealHoldTimer = 0;
     this.seal = null;
     if (this.onThrow) this.onThrow(type, x, y, receding);
@@ -537,6 +553,12 @@ export class GestureController {
     } else {
       // Still expire old tracks when no hands are detected
       this.handTracks = this.handTracks.filter((tr) => this.time - tr.lastSeen <= 0.35);
+    }
+
+    if (hands.length >= 2) {
+      this.recentTwoHandsTimer = 0.7;
+    } else {
+      this.recentTwoHandsTimer = Math.max(0, this.recentTwoHandsTimer - dt);
     }
 
     if (this.fireCooldown > 0) {
@@ -601,6 +623,16 @@ export class GestureController {
       return;
     }
     this.lostHandTimer = 0;
+
+    // Guard in Auto mode: prevent 1-hand finger-merge from firing while 2 hands are clasping/transitioning!
+    if (this.mode === "auto" && this.recentTwoHandsTimer > 0 && this.state !== "PURPLE") {
+      this.red.active = false;
+      this.blue.active = false;
+      this.purple.active = false;
+      this.closeness = 0;
+      this.state = "IDLE";
+      return;
+    }
 
     const fingerGap = dist2D(hand.indexTip, hand.middleTip);
     const mergeThreshold = hand.handScale * 0.44;
@@ -816,22 +848,27 @@ export class GestureController {
     const s = this.seal;
     s.age += dt;
 
+    // Follow clasped hands at exact shoulder/hand vertical level (no upward shift!)
     if (hands.length >= 2) {
       const tx = (hands[0].palmCenter.x + hands[1].palmCenter.x) * 0.5;
-      const ty = (hands[0].palmCenter.y + hands[1].palmCenter.y) * 0.5 - s.orbR * 0.35;
+      const ty = (hands[0].palmCenter.y + hands[1].palmCenter.y) * 0.5;
       s.cx = lerp(s.cx, tx, Math.min(1, dt * 6));
       s.cy = lerp(s.cy, ty, Math.min(1, dt * 6));
     } else if (hands.length === 1) {
       const tx = hands[0].palmCenter.x;
-      const ty = hands[0].palmCenter.y - s.orbR * 0.35;
+      const ty = hands[0].palmCenter.y;
       s.cx = lerp(s.cx, tx, Math.min(1, dt * 4));
       s.cy = lerp(s.cy, ty, Math.min(1, dt * 4));
     }
 
-    const summonDur = 0.85;
+    const summonDur = 0.95;
     const convergeDur = 1.25;
     const purpleChargeDur = 0.85;
+    const edgeMargin = s.orbR * 0.65;
+    const leftX = Math.max(edgeMargin, s.cx - s.startSep);
+    const rightX = Math.min(w - edgeMargin, s.cx + s.startSep);
 
+    // Phase 1: Giant RED on LEFT, Giant BLUE on RIGHT flanking shoulders at hand level!
     if (s.phase === "summon") {
       const p = Math.min(1, s.age / summonDur);
       const ease = 1 - Math.pow(1 - p, 2.5);
@@ -842,9 +879,9 @@ export class GestureController {
       this.purple.active = false;
       this.red.radius = r;
       this.blue.radius = r;
-      this.red.x = s.cx + s.startSep;
+      this.red.x = leftX;
       this.red.y = s.cy;
-      this.blue.x = s.cx - s.startSep;
+      this.blue.x = rightX;
       this.blue.y = s.cy;
       this.closeness = 0.15 + p * 0.25;
       this.state = "SEAL_SUMMON";
@@ -856,23 +893,21 @@ export class GestureController {
       return;
     }
 
+    // Phase 2: Pull RED (from LEFT) & BLUE (from RIGHT) horizontally inward to clasped hands!
     if (s.phase === "converge") {
       const p = Math.min(1, s.age / convergeDur);
-      const pullEase = Math.pow(p, 1.55);
-      const curSep = s.startSep * (1 - pullEase);
-      const swirlAngle = p * Math.PI * 0.85;
-      const offsetX = Math.cos(swirlAngle) * curSep;
-      const offsetY = Math.sin(swirlAngle) * curSep * 0.42;
+      const pullEase = Math.pow(p, 1.65);
+      const subtleWave = Math.sin(p * Math.PI * 2) * s.orbR * 0.08 * (1 - p);
 
       this.red.active = true;
       this.blue.active = true;
       this.purple.active = false;
-      this.red.radius = s.orbR * (1 + p * 0.18);
-      this.blue.radius = s.orbR * (1 + p * 0.18);
-      this.red.x = s.cx + offsetX;
-      this.red.y = s.cy - offsetY;
-      this.blue.x = s.cx - offsetX;
-      this.blue.y = s.cy + offsetY;
+      this.red.radius = s.orbR * (1 + p * 0.16);
+      this.blue.radius = s.orbR * (1 + p * 0.16);
+      this.red.x = lerp(leftX, s.cx, pullEase);
+      this.red.y = s.cy - subtleWave;
+      this.blue.x = lerp(rightX, s.cx, pullEase);
+      this.blue.y = s.cy + subtleWave;
       this.closeness = 0.4 + p * 0.6;
       this.state = "MERGING";
 
@@ -885,7 +920,7 @@ export class GestureController {
         this.purple.x = s.cx;
         this.purple.y = s.cy;
         this.purple.alpha = 1;
-        this.purple.radius = s.orbR * 1.45;
+        this.purple.radius = s.orbR * 1.35;
         this.purple.charge = 0.25;
         this.purpleFromTwoHand = true;
         s.phase = "purple";
@@ -896,13 +931,14 @@ export class GestureController {
       return;
     }
 
+    // Phase 3: Giant Hollow Purple charges at clasped hands, then fires full-screen blast!
     if (s.phase === "purple") {
       const p = Math.min(1, s.age / purpleChargeDur);
       this.purple.active = true;
       this.purple.x = s.cx;
       this.purple.y = s.cy;
       this.purple.charge = 0.25 + p * 0.75;
-      this.purple.radius = s.orbR * (1.45 + p * 0.55);
+      this.purple.radius = s.orbR * (1.35 + p * 0.45);
       this.state = "PURPLE";
 
       if (s.age >= purpleChargeDur) {
@@ -919,7 +955,7 @@ export class GestureController {
 
     if (hands.length === 0) {
       this.lostHandTimer += dt;
-      const resetTimeout = this.state === "PURPLE" ? 3.0 : 0.35;
+      const resetTimeout = this.state === "PURPLE" ? 3.0 : this.requireTwoHandRelease ? 0.4 : 0.35;
       if (this.lostHandTimer >= resetTimeout) {
         this.reset();
       } else if (this.state === "PURPLE") {
@@ -931,38 +967,66 @@ export class GestureController {
     this.lostHandTimer = 0;
 
     const sorted = [...hands].sort((a, b) => b.palmCenter.x - a.palmCenter.x);
-    const h1 = sorted[0];
-    const h2 = sorted[1];
+    const h1 = sorted[0]; // right-side hand on screen (larger X)
+    const h2 = sorted[1]; // left-side hand on screen (smaller X)
 
     const avgScale = h2 ? (h1.handScale + h2.handScale) * 0.5 : h1.handScale;
     const orbScale = Math.max(22, Math.min(48, avgScale * 0.25));
     const getTip = (h) => (h.indexExt ? h.indexTip : h.middleExt ? h.middleTip : h.indexTip);
 
-    // 0. Detect Gojo Clasped 2-Hand Seal pose
+    // Anti-spam latch: after a 2-hand/Seal blast, wait until hands clearly separate or leave frame!
+    if (this.requireTwoHandRelease) {
+      if (h1 && h2 && dist2D(h1.palmCenter, h2.palmCenter) > avgScale * 1.95) {
+        this.releaseSpreadTimer += dt;
+        if (this.releaseSpreadTimer >= 0.15) {
+          this.requireTwoHandRelease = false;
+          this.releaseSpreadTimer = 0;
+        }
+      } else {
+        this.releaseSpreadTimer = 0;
+      }
+      this.red.active = false;
+      this.blue.active = false;
+      this.purple.active = false;
+      this.closeness = 0;
+      this.state = "IDLE";
+      return;
+    }
+
+    // 0. Detect Gojo Clasped 2-Hand Seal pose (works even if interlocked fingers report extendedCount === 0!)
     if (h1 && h2 && this.state !== "PURPLE" && this.state !== "MERGING" && !this.wasWideDual) {
       const palmGap = dist2D(h1.palmCenter, h2.palmCenter);
       const wristGap = dist2D(h1.wrist, h2.wrist);
-      const handsTogether = palmGap <= avgScale * 1.55 || wristGap <= avgScale * 1.45;
-      const fingersUp = h1.extendedCount >= 1 || h2.extendedCount >= 1;
+      const mcpGap = dist2D(h1.landmarks[5], h2.landmarks[5]);
+      const handsTogether =
+        palmGap <= avgScale * 1.75 || wristGap <= avgScale * 1.65 || mcpGap <= avgScale * 1.45;
 
-      if (handsTogether && fingersUp) {
+      if (handsTogether) {
+        // Hide any stray single-hand orb while confirming clasped Seal pose
+        this.red.active = false;
+        this.blue.active = false;
+        this.closeness = 0;
         this.sealHoldTimer += dt;
-        if (this.sealHoldTimer >= 0.28) {
+        if (this.sealHoldTimer >= 0.22) {
           const minDim = Math.min(w, h);
           const cx = (h1.palmCenter.x + h2.palmCenter.x) * 0.5;
-          const cy = Math.max(h * 0.28, Math.min(h * 0.65, (h1.palmCenter.y + h2.palmCenter.y) * 0.5 - 20));
+          const cy = Math.max(h * 0.25, Math.min(h * 0.72, (h1.palmCenter.y + h2.palmCenter.y) * 0.5));
+          const orbR = Math.max(54, Math.min(108, minDim * 0.165));
+          const startSep = Math.max(orbR * 2.1, Math.min(w * 0.34, w * 0.5 - orbR * 0.85));
           this.seal = {
             phase: "summon",
             age: 0,
             cx,
             cy,
-            startSep: Math.min(w * 0.34, minDim * 0.42),
-            orbR: Math.max(42, Math.min(72, minDim * 0.115)),
+            startSep,
+            orbR,
           };
           this.sealHoldTimer = 0;
+          this.wideDualHoldTimer = 0;
           this._updateSealAuto(dt, hands, w, h);
           return;
         }
+        return;
       } else {
         this.sealHoldTimer = Math.max(0, this.sealHoldTimer - dt * 2);
       }
@@ -1038,11 +1102,16 @@ export class GestureController {
 
     if (h1Active && h2Active) {
       const palmGap = dist2D(h1.palmCenter, h2.palmCenter);
-      if (palmGap > avgScale * 1.65) {
-        this.wasWideDual = true;
+      if (palmGap > avgScale * 1.85) {
+        this.wideDualHoldTimer += dt;
+        if (this.wideDualHoldTimer >= 0.75) {
+          this.wasWideDual = true;
+        }
+      } else {
+        this.wideDualHoldTimer = 0;
       }
 
-      if (!this.wasWideDual && palmGap <= avgScale * 1.55) {
+      if (!this.wasWideDual && palmGap <= avgScale * 1.75) {
         this.state = "IDLE";
         return;
       }
@@ -1052,18 +1121,19 @@ export class GestureController {
       this.red.radius = orbScale;
       this.blue.radius = orbScale;
 
-      const t1 = getTip(h1);
-      const t2 = getTip(h2);
+      // Match anime screenshot: Left-side hand on screen (h2) = RED, Right-side hand (h1) = BLUE
+      const leftTip = getTip(h2);
+      const rightTip = getTip(h1);
       const floatOffset = orbScale * 1.85 + avgScale * 0.22;
-      this._trackOrb(this.red, t1.x, t1.y - floatOffset, dt);
-      this._trackOrb(this.blue, t2.x, t2.y - floatOffset, dt);
+      this._trackOrb(this.red, leftTip.x, leftTip.y - floatOffset, dt);
+      this._trackOrb(this.blue, rightTip.x, rightTip.y - floatOffset, dt);
 
       const gap = dist2D(this.red, this.blue);
       const mergeThreshold = avgScale * 0.95;
       const maxLinkGap = avgScale * 3.6;
       this.closeness = Math.max(0, Math.min(1, 1 - (gap - mergeThreshold) / (maxLinkGap - mergeThreshold)));
 
-      if (gap <= mergeThreshold) {
+      if (this.wasWideDual && gap <= mergeThreshold) {
         this.state = "MERGING";
         this.mergeTimer = 0;
       } else {
@@ -1074,6 +1144,7 @@ export class GestureController {
 
     if (h1Active) {
       this.wasWideDual = false;
+      this.wideDualHoldTimer = 0;
       const isLeftHand = h1.physicalHand === "Left";
       const singleMiddle = h1.middleExt && !h1.indexExt;
       const isBlueOnly = isLeftHand ? !singleMiddle : singleMiddle;
@@ -1093,6 +1164,7 @@ export class GestureController {
     }
 
     this.wasWideDual = false;
+    this.wideDualHoldTimer = 0;
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
