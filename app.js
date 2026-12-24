@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=9";
-import { HollowPurpleVFX } from "./vfx.js?v=9";
-import { GestureController } from "./gesture.js?v=9";
+import { CursedAudio } from "./audio.js?v=10";
+import { HollowPurpleVFX } from "./vfx.js?v=10";
+import { GestureController } from "./gesture.js?v=10";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -54,8 +54,8 @@ gesture.onMerge = (x, y) => {
   audio.playMerge();
 };
 
-gesture.onThrow = (type, x, y, vx, vy) => {
-  vfx.triggerThrow(type, x, y, vx, vy, canvasW, canvasH);
+gesture.onThrow = (type, x, y, receding) => {
+  vfx.triggerThrow(type, x, y, receding, canvasW, canvasH);
   audio.playLaunch(type);
 };
 
@@ -352,6 +352,7 @@ function updateHUD(state) {
   trackPurple.classList.toggle("active", state === "MERGING" || state === "PURPLE");
   trackFire.classList.toggle("active", state === "FIRE");
 
+  const isRear = facingMode === "environment";
   if (state === "IDLE") {
     stateText.textContent =
       gesture.mode === "two-hand"
@@ -365,18 +366,24 @@ function updateHUD(state) {
     stateText.textContent =
       gesture.mode === "two-hand"
         ? "RED 赫 • Angkat Tangan 2 (Biru)"
+        : isRear
+        ? "RED 赫 • Tunjuk ke Depan = Lempar Jauh"
         : "RED 赫 • Arahkan ke Kamera = Lempar";
   } else if (state === "BLUE") {
     stateText.textContent =
       gesture.mode === "two-hand"
         ? "BLUE 蒼 • Angkat Tangan 2 (Merah)"
+        : isRear
+        ? "BLUE 蒼 • Tunjuk ke Depan = Lempar Jauh"
         : "BLUE 蒼 • Arahkan ke Kamera = Lempar";
   } else if (state === "DUAL") {
     stateText.textContent = "RED ⚡ BLUE • Dekatkan / Rapatkan!";
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
-    stateText.textContent = "PURPLE 茈 • Bidik / Buka 5 Jari!";
+    stateText.textContent = isRear && gesture.mode === "one-hand"
+      ? "PURPLE 茈 • Tunjuk Depan / Buka!"
+      : "PURPLE 茈 • Bidik / Buka 5 Jari!";
   } else if (state === "FIRE") {
     stateText.textContent = "💥 MELUNCUR!";
   }
@@ -404,6 +411,7 @@ function startLoop() {
     }
 
     const mirrored = facingMode === "user";
+    const rearCam = facingMode === "environment";
 
     // Run MediaPipe inference at ~30Hz on both mobile & laptop so 60FPS Canvas rendering stays buttery smooth!
     const detectInterval = 32;
@@ -430,7 +438,8 @@ function startLoop() {
       canvasW,
       canvasH,
       videoRect,
-      mirrored
+      mirrored,
+      rearCam
     );
     updateHUD(state);
 
@@ -570,14 +579,14 @@ btnSound.addEventListener("click", () => {
 
 btnFire.addEventListener("click", () => {
   audio.unlock();
-  gesture.manualFire(canvasW, canvasH);
+  gesture.manualFire(canvasW, canvasH, facingMode === "environment");
 });
 
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space") {
     e.preventDefault();
     audio.unlock();
-    gesture.manualFire(canvasW, canvasH);
+    gesture.manualFire(canvasW, canvasH, facingMode === "environment");
   }
 });
 

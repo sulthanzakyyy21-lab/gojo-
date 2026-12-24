@@ -33,7 +33,7 @@ function fingerStraightness(mcp, pip, tip) {
   return (v1x * v2x + v1y * v2y) / (l1 * l2);
 }
 
-function analyzeHand(landmarks, viewRect, mirrored = true) {
+function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false) {
   const { offsetX, offsetY, drawW, drawH } = viewRect;
   const pt = (i) => ({
     x: offsetX + (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * drawW,
@@ -50,9 +50,11 @@ function analyzeHand(landmarks, viewRect, mirrored = true) {
 
   /**
    * Strict finger extension check:
-   * Requires BOTH tip noticeably farther from wrist than PIP/MCP
-   * AND finger segments actually straight (rejects loosely curled fingers in a fist!),
-   * OR pointing directly forward at the camera (strong 3D Z forward + tip above/near MCP).
+   *  - Case 1 (Gambar 1): Upright/extended finger (strict joint straightness + length ratio).
+   *  - Case 2 (Gambar 2):
+   *      * Front camera (awayAimMode=false): pointing TOWARD lens (z negative, mcp.z - tip.z > 0).
+   *      * Rear camera 1-hand POV (awayAimMode=true): pointing AWAY from lens toward target
+   *        (z positive, tip.z - mcp.z > 0 + 2D foreshortening, while rejecting curled fists!).
    */
   const checkFinger = (mcpIdx, pipIdx, dipIdx, tipIdx) => {
     const mcp = lm[mcpIdx];
@@ -64,29 +66,40 @@ function analyzeHand(landmarks, viewRect, mirrored = true) {
     const dMcp = dist2D(wrist, mcp);
     const len2D = dist2D(mcp, tip);
     const straight = fingerStraightness(mcp, pip, tip);
-    const zForward = mcp.z - tip.z; // Positive when pointing toward camera!
-    const wristZForward = wrist.z - tip.z;
+    const zToward = mcp.z - tip.z; // Positive when pointing TOWARD camera (front selfie)
+    const wristZToward = wrist.z - tip.z;
+    const zAway = tip.z - mcp.z; // Positive when pointing AWAY from camera (rear FPS POV)
+    const wristZAway = tip.z - wrist.z;
 
-    // Case 1: Clearly extended upright / angled (Gambar 1)
     const clearlyExtended =
       dTip > dPip * 1.2 &&
       dTip > dMcp * 1.42 &&
       len2D > handScale * 0.56 &&
       straight > 0.5;
 
-    // Case 2: Pointing straight at the camera lens (Gambar 2 — foreshortened in 2D, forward in 3D Z!)
-    const pointingAtCamera =
-      (zForward >= 0.048 || wristZForward >= 0.088) &&
-      dTip > dMcp * 1.02 &&
-      tip.y < mcp.y + handScale * 0.16 &&
-      len2D < handScale * 0.92;
+    let pointingAim = false;
+    if (awayAimMode) {
+      // Rear camera POV: finger points straight forward AWAY from camera (into the distance!)
+      const notCurled = dTip > dMcp * 1.05 && tip.y < mcp.y + handScale * 0.14 && tip.y <= pip.y + handScale * 0.14;
+      pointingAim =
+        notCurled &&
+        len2D < handScale * 0.9 &&
+        (zAway >= 0.032 || wristZAway >= 0.055 || (zAway >= 0.012 && len2D < handScale * 0.64 && straight > 0.2));
+    } else {
+      // Front camera: finger points straight AT the camera lens (Gambar 2)
+      pointingAim =
+        (zToward >= 0.048 || wristZToward >= 0.088) &&
+        dTip > dMcp * 1.02 &&
+        tip.y < mcp.y + handScale * 0.16 &&
+        len2D < handScale * 0.92;
+    }
 
     return {
-      extended: clearlyExtended || pointingAtCamera,
-      upright: clearlyExtended && !pointingAtCamera,
-      pointingAtCamera,
+      extended: clearlyExtended || pointingAim,
+      upright: clearlyExtended && !pointingAim,
+      pointingAtCamera: pointingAim,
       len2D,
-      zForward,
+      zForward: awayAimMode ? zAway : zToward,
       straight,
       tip,
       mcp,
@@ -214,37 +227,40 @@ export class GestureController {
     this.seal = null;
   }
 
-  manualFire(w, h) {
-    // Mode 2 Tangan: Red & Blue stay locked — ONLY Hollow Purple can be launched!
+  manualFire(w, h, rearCam = false) {
+    // Mode 2 Tangan: Red & Blue stay locked — ONLY Hollow Purple (always front-style full-screen!)
     if (this.mode === "two-hand") {
       if (this.state === "PURPLE" && this.purple.alpha > 0.15) {
-        this._launchOrb("purple", this.purple.x, this.purple.y);
+        this._launchOrb("purple", this.purple.x, this.purple.y, false);
       } else if (this.state === "IDLE") {
-        this._launchOrb("purple", w * 0.5, h * 0.5);
+        this._launchOrb("purple", w * 0.5, h * 0.5, false);
       }
       return;
     }
 
+    // Rear camera POV fast-receding throw applies ONLY to Mode 1 Tangan!
+    const receding = rearCam && this.mode === "one-hand";
+
     if (this.state === "RED" && this.red.alpha > 0.15) {
-      this._launchOrb("red", this.red.x, this.red.y);
+      this._launchOrb("red", this.red.x, this.red.y, receding);
       return;
     }
     if (this.state === "BLUE" && this.blue.alpha > 0.15) {
-      this._launchOrb("blue", this.blue.x, this.blue.y);
+      this._launchOrb("blue", this.blue.x, this.blue.y, receding);
       return;
     }
     if (this.state === "DUAL" && this.red.alpha > 0.15 && this.blue.alpha > 0.15) {
       const mx = (this.red.x + this.blue.x) * 0.5;
       const my = (this.red.y + this.blue.y) * 0.5;
-      this._launchOrb("purple", mx, my);
+      this._launchOrb("purple", mx, my, receding);
       return;
     }
     const fx = this.purple.alpha > 0.2 ? this.purple.x : w * 0.5;
     const fy = this.purple.alpha > 0.2 ? this.purple.y : h * 0.5;
-    this._launchOrb("purple", fx, fy);
+    this._launchOrb("purple", fx, fy, receding);
   }
 
-  _launchOrb(type, x, y) {
+  _launchOrb(type, x, y, receding = false) {
     if (this.fireCooldown > 0.08) return;
     const isPurple = type === "purple";
     this.state = "FIRE";
@@ -266,7 +282,7 @@ export class GestureController {
     this.wasWideDual = false;
     this.sealHoldTimer = 0;
     this.seal = null;
-    if (this.onThrow) this.onThrow(type, x, y, 0, 0);
+    if (this.onThrow) this.onThrow(type, x, y, receding);
   }
 
   _trackOrb(orb, tx, ty, dt) {
@@ -288,7 +304,7 @@ export class GestureController {
    *  - When angled straight at the camera lens (Gambar 2): 2D length foreshortens + 3D Z pushes forward ->
    *    holds for 0.13s to confirm -> returns true to launch!
    */
-  _updateCameraAimTrigger(orb, finger, handScale, dt) {
+  _updateCameraAimTrigger(orb, finger, handScale, dt, awayAimMode = false) {
     if (finger.upright) {
       orb.wasUp = true;
       orb.upLen = orb.upLen ? lerp(orb.upLen, finger.len2D, 0.25) : finger.len2D;
@@ -297,12 +313,13 @@ export class GestureController {
     }
 
     const baselineLen = orb.upLen || handScale * 1.05;
-    const foreshortened = finger.len2D < baselineLen * 0.78;
-    const aimedForward = finger.pointingAtCamera && (foreshortened || finger.zForward >= 0.062);
+    const foreshortened = finger.len2D < baselineLen * (awayAimMode ? 0.76 : 0.78);
+    const zThresh = awayAimMode ? 0.042 : 0.062;
+    const aimedForward = finger.pointingAtCamera && (foreshortened || finger.zForward >= zThresh);
 
-    if (orb.wasUp && orb.hold >= 0.25 && aimedForward) {
+    if (orb.wasUp && orb.hold >= 0.24 && aimedForward) {
       orb.aimTimer += dt;
-      if (orb.aimTimer >= 0.13) {
+      if (orb.aimTimer >= 0.12) {
         return true;
       }
     } else {
@@ -311,10 +328,14 @@ export class GestureController {
     return false;
   }
 
-  update(dt, rawHands, w, h, viewRect, mirrored = true) {
+  update(dt, rawHands, w, h, viewRect, mirrored = true, rearCam = false) {
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
+    // Rear camera POV away-pointing applies ONLY to Mode 1 Tangan (NOT Mode 2 Tangan!)
+    const awayAimMode = rearCam && this.mode === "one-hand";
     const hands =
-      this.mode === "demo" ? [] : (rawHands || []).map((lm) => analyzeHand(lm, rect, mirrored));
+      this.mode === "demo"
+        ? []
+        : (rawHands || []).map((lm) => analyzeHand(lm, rect, mirrored, awayAimMode));
 
     if (this.fireCooldown > 0) {
       this.fireCooldown -= dt;
@@ -332,7 +353,7 @@ export class GestureController {
     }
 
     if (this.mode === "one-hand") {
-      this._updateOneHand(dt, hands);
+      this._updateOneHand(dt, hands, awayAimMode);
     } else {
       this._updateTwoHand(dt, hands, w, h);
     }
@@ -341,7 +362,7 @@ export class GestureController {
     return { analyzedHands: hands, state: this.state };
   }
 
-  _updateOneHand(dt, hands) {
+  _updateOneHand(dt, hands, awayAimMode = false) {
     const hand = hands[0];
     if (!hand) {
       this.lostHandTimer += dt;
@@ -377,12 +398,12 @@ export class GestureController {
       this._trackOrb(this.purple, anchorX, anchorY, dt);
       this.purple.radius = orbScale * (1.75 + this.purple.charge * 0.65);
 
-      // Launch Purple via Open Palm OR pointing fingers straight at camera!
+      // Launch Purple via Open Palm OR pointing fingers (at camera on front cam; away from camera on rear cam!)
       const aimed =
-        this._updateCameraAimTrigger(this.purple, hand.index, hand.handScale, dt) ||
+        this._updateCameraAimTrigger(this.purple, hand.index, hand.handScale, dt, awayAimMode) ||
         (hand.index.pointingAtCamera && hand.middle.pointingAtCamera && this.purple.hold >= 0.35);
       if ((hand.isOpenPalm || aimed) && this.purple.charge >= 0.3) {
-        this._launchOrb("purple", this.purple.x, this.purple.y);
+        this._launchOrb("purple", this.purple.x, this.purple.y, awayAimMode);
       }
       return;
     }
@@ -453,13 +474,13 @@ export class GestureController {
       this.red.hold += dt;
       this.state = "RED";
 
-      if (this._updateCameraAimTrigger(this.red, hand.index, hand.handScale, dt)) {
-        this._launchOrb("red", this.red.x, this.red.y);
+      if (this._updateCameraAimTrigger(this.red, hand.index, hand.handScale, dt, awayAimMode)) {
+        this._launchOrb("red", this.red.x, this.red.y, awayAimMode);
       }
       return;
     }
 
-    // 5. ONLY Middle finger extended -> BLUE (Gambar 1 = tahan & bebas ayun; Gambar 2 menghadap kamera = LEMPAR!)
+    // 5. ONLY Middle finger extended -> BLUE (Gambar 1 = tahan & bebas ayun; Gambar 2 = LEMPAR!)
     if (hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt) {
       this.dualTimer = 0;
       this.red.active = false;
@@ -474,8 +495,8 @@ export class GestureController {
       this.blue.hold += dt;
       this.state = "BLUE";
 
-      if (this._updateCameraAimTrigger(this.blue, hand.middle, hand.handScale, dt)) {
-        this._launchOrb("blue", this.blue.x, this.blue.y);
+      if (this._updateCameraAimTrigger(this.blue, hand.middle, hand.handScale, dt, awayAimMode)) {
+        this._launchOrb("blue", this.blue.x, this.blue.y, awayAimMode);
       }
       return;
     }

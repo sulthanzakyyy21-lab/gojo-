@@ -115,48 +115,81 @@ export class HollowPurpleVFX {
   }
 
   /**
-   * Launch RED, BLUE, or HOLLOW PURPLE straight into the CENTER of the screen,
-   * growing from SMALL -> 100% FULL SCREEN engulfment with MAPPA anime white light flare,
-   * pausing for a crisp 0.09s anime Impact Frame when full-screen, and THEN detonating!
+   * Launch RED, BLUE, or HOLLOW PURPLE:
+   *  - receding = false (Front Cam & Mode 2 Tangan):
+   *      SMALL -> 100% FULL SCREEN at center -> Anime Impact Frame -> DETONATE!
+   *  - receding = true (Rear Cam + Mode 1 Tangan — POV Gojo):
+   *      BIG at hand -> ROCKETS FAST & FAR into distant horizon (shrinking to a tiny dot!) -> DETONATE IN DISTANCE!
    */
-  triggerThrow(type, x, y, _vx, _vy, canvasW, canvasH) {
+  triggerThrow(type, x, y, receding, canvasW, canvasH) {
     const isPurple = type === "purple";
     const fullScreenRadius = Math.hypot(canvasW, canvasH) * (isPurple ? 0.74 : 0.68);
 
     this.shake = Math.max(this.shake, isPurple ? 10 : 7);
-    this.flash = isPurple ? 0.18 : 0.12;
+    this.flash = receding ? (isPurple ? 0.14 : 0.1) : isPurple ? 0.18 : 0.12;
     this.flashColor = "#ffffff";
 
-    this.projectiles.push({
-      type,
-      startX: x,
-      startY: y,
-      targetX: canvasW * 0.5,
-      targetY: canvasH * 0.5,
-      x,
-      y,
-      age: 0,
-      flyDuration: isPurple ? 0.72 : 0.62,
-      impactDuration: isPurple ? 0.09 : 0.07,
-      phase: "fly", // "fly" -> "impact" (brief white anime impact frame at 100% full screen) -> detonate!
-      impactAge: 0,
-      startRadius: isPurple ? 26 : 16,
-      endRadius: fullScreenRadius,
-      radius: isPurple ? 26 : 16,
-      progress: 0,
-      ringTimer: 0,
-      trail: [{ x, y }],
-      canvasW,
-      canvasH,
-    });
+    if (receding) {
+      // Rear-camera POV: starts BIG near hand, rockets FAST & FAR into the distance before detonating!
+      const startR = isPurple ? 62 : 42;
+      const endR = isPurple ? 11 : 7;
+      this.projectiles.push({
+        type,
+        receding: true,
+        startX: x,
+        startY: y,
+        targetX: canvasW * 0.5,
+        targetY: canvasH * 0.44,
+        x,
+        y,
+        age: 0,
+        flyDuration: isPurple ? 0.54 : 0.48,
+        impactDuration: 0.055,
+        phase: "fly",
+        impactAge: 0,
+        startRadius: startR,
+        endRadius: endR,
+        radius: startR,
+        progress: 0,
+        ringTimer: 0,
+        trail: [{ x, y, r: startR }],
+        canvasW,
+        canvasH,
+      });
+    } else {
+      // Front-camera & Mode 2 Tangan: SMALL -> 100% FULL SCREEN engulfment -> Impact Frame -> DETONATE!
+      this.projectiles.push({
+        type,
+        receding: false,
+        startX: x,
+        startY: y,
+        targetX: canvasW * 0.5,
+        targetY: canvasH * 0.5,
+        x,
+        y,
+        age: 0,
+        flyDuration: isPurple ? 0.72 : 0.62,
+        impactDuration: isPurple ? 0.09 : 0.07,
+        phase: "fly",
+        impactAge: 0,
+        startRadius: isPurple ? 26 : 16,
+        endRadius: fullScreenRadius,
+        radius: isPurple ? 26 : 16,
+        progress: 0,
+        ringTimer: 0,
+        trail: [{ x, y, r: isPurple ? 26 : 16 }],
+        canvasW,
+        canvasH,
+      });
+    }
 
     // Crisp white-tinted anime launch ring at finger release
     this.shockwaves.push({
       x,
       y,
       r: 8,
-      maxR: isPurple ? 160 : 115,
-      speed: 680,
+      maxR: isPurple ? 160 : 120,
+      speed: 740,
       color: "rgba(255, 255, 255, 0.9)",
       lineWidth: 3.5,
     });
@@ -563,54 +596,92 @@ export class HollowPurpleVFX {
 
       pr.age += dt;
       const p = Math.min(1, pr.age / pr.flyDuration);
-
-      // Smooth center-locked trajectory (locks into screen center early, then swells to engulf 100% of screen!)
-      const moveEase = 1 - Math.pow(1 - p, 2.8);
-      pr.x = pr.startX + (pr.targetX - pr.startX) * moveEase;
-      pr.y = pr.startY + (pr.targetY - pr.startY) * moveEase;
-
-      // Dramatic anime perspective curve: stays compact at first, then accelerates exponentially to engulf the ENTIRE screen!
-      const sizeEase = Math.pow(p, 2.35);
-      pr.radius = pr.startRadius + (pr.endRadius - pr.startRadius) * sizeEase;
       pr.progress = p;
 
-      // Subtle rising camera rumble as the giant orb looms right up to the lens
-      if (p > 0.55) {
-        this.shake = Math.max(this.shake, (p - 0.55) * (pr.type === "purple" ? 26 : 16));
-      }
+      if (pr.receding) {
+        // Rear-camera POV: explosive fast launch rocketing FAR away into the distance (BIG -> tiny dot!)
+        const moveEase = 1 - Math.pow(1 - p, 3.1);
+        pr.x = pr.startX + (pr.targetX - pr.startX) * moveEase;
+        pr.y = pr.startY + (pr.targetY - pr.startY) * moveEase;
+        // Rapid 3D perspective shrink (1 / depth feel)
+        const shrinkEase = 1 - Math.pow(1 - p, 2.2);
+        pr.radius = pr.startRadius + (pr.endRadius - pr.startRadius) * shrinkEase;
 
-      // Record glowing flight trail while still approaching center
-      pr.trail.push({ x: pr.x, y: pr.y, r: pr.radius });
-      if (pr.trail.length > 10) pr.trail.shift();
+        pr.trail.push({ x: pr.x, y: pr.y, r: pr.radius });
+        if (pr.trail.length > 16) pr.trail.shift();
 
-      // Expanding air-pressure rings while rushing toward lens
-      pr.ringTimer += dt;
-      if (pr.ringTimer >= 0.095 && p < 0.88) {
-        pr.ringTimer = 0;
-        const ringCol =
-          pr.type === "purple"
-            ? "rgba(235, 195, 255, 0.82)"
-            : pr.type === "red"
-            ? "rgba(255, 165, 185, 0.82)"
-            : "rgba(175, 240, 255, 0.82)";
-        this.shockwaves.push({
-          x: pr.x,
-          y: pr.y,
-          r: pr.radius * 0.72,
-          maxR: pr.radius * 1.9,
-          speed: 340,
-          color: ringCol,
-          lineWidth: 2.5,
-        });
-      }
+        // Fast sonic-boom depth rings left behind along the flight tunnel
+        pr.ringTimer += dt;
+        if (pr.ringTimer >= 0.065) {
+          pr.ringTimer = 0;
+          const ringCol =
+            pr.type === "purple"
+              ? "rgba(225, 165, 255, 0.8)"
+              : pr.type === "red"
+              ? "rgba(255, 110, 140, 0.8)"
+              : "rgba(95, 225, 255, 0.8)";
+          this.shockwaves.push({
+            x: pr.x,
+            y: pr.y,
+            r: pr.radius * 0.8,
+            maxR: pr.radius * 3.0,
+            speed: 260,
+            color: ringCol,
+            lineWidth: Math.max(1.5, pr.radius * 0.1),
+          });
+        }
 
-      if (p < 0.85) {
         if (pr.type === "red") {
-          this.spawnRedParticles(pr.x, pr.y, Math.min(pr.radius, 90), 1);
+          this.spawnRedParticles(pr.x, pr.y, pr.radius, 1);
         } else if (pr.type === "blue") {
-          this.spawnBlueParticles(pr.x, pr.y, Math.min(pr.radius, 90), 1);
+          this.spawnBlueParticles(pr.x, pr.y, pr.radius, 1);
         } else {
-          this.spawnPurpleParticles(pr.x, pr.y, Math.min(pr.radius, 110), 1);
+          this.spawnPurpleParticles(pr.x, pr.y, pr.radius, 1);
+        }
+      } else {
+        // Front-camera & Mode 2 Tangan: SMALL -> 100% FULL SCREEN at center!
+        const moveEase = 1 - Math.pow(1 - p, 2.8);
+        pr.x = pr.startX + (pr.targetX - pr.startX) * moveEase;
+        pr.y = pr.startY + (pr.targetY - pr.startY) * moveEase;
+
+        const sizeEase = Math.pow(p, 2.35);
+        pr.radius = pr.startRadius + (pr.endRadius - pr.startRadius) * sizeEase;
+
+        if (p > 0.55) {
+          this.shake = Math.max(this.shake, (p - 0.55) * (pr.type === "purple" ? 26 : 16));
+        }
+
+        pr.trail.push({ x: pr.x, y: pr.y, r: pr.radius });
+        if (pr.trail.length > 10) pr.trail.shift();
+
+        pr.ringTimer += dt;
+        if (pr.ringTimer >= 0.095 && p < 0.88) {
+          pr.ringTimer = 0;
+          const ringCol =
+            pr.type === "purple"
+              ? "rgba(235, 195, 255, 0.82)"
+              : pr.type === "red"
+              ? "rgba(255, 165, 185, 0.82)"
+              : "rgba(175, 240, 255, 0.82)";
+          this.shockwaves.push({
+            x: pr.x,
+            y: pr.y,
+            r: pr.radius * 0.72,
+            maxR: pr.radius * 1.9,
+            speed: 340,
+            color: ringCol,
+            lineWidth: 2.5,
+          });
+        }
+
+        if (p < 0.85) {
+          if (pr.type === "red") {
+            this.spawnRedParticles(pr.x, pr.y, Math.min(pr.radius, 90), 1);
+          } else if (pr.type === "blue") {
+            this.spawnBlueParticles(pr.x, pr.y, Math.min(pr.radius, 90), 1);
+          } else {
+            this.spawnPurpleParticles(pr.x, pr.y, Math.min(pr.radius, 110), 1);
+          }
         }
       }
 
@@ -923,55 +994,59 @@ export class HollowPurpleVFX {
       const w = pr.canvasW;
       const h = pr.canvasH;
 
-      // Anime Impact Frame right when the orb hits 100% full screen!
+      // Anime Impact Frame right before detonation!
       if (pr.phase === "impact") {
         ctx.save();
-        const isFirstHalf = pr.impactAge < pr.impactDuration * 0.55;
-        if (isFirstHalf) {
-          // Blinding pure-white anime impact flash!
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, w, h);
+        if (pr.receding) {
+          // Distant pinpoint blinding white star-flash right before distant boom!
+          this._drawAnimeWhiteFlare(ctx, pr.x, pr.y, Math.min(w, h) * 0.28, 1.0);
         } else {
-          // Brief high-contrast color-void inversion snap right before explosion!
-          ctx.fillStyle =
-            pr.type === "purple" ? "#190233" : pr.type === "red" ? "#33000d" : "#001933";
-          ctx.fillRect(0, 0, w, h);
-          this._drawAnimeWhiteFlare(ctx, pr.x, pr.y, Math.min(w, h) * 0.48, 1.0);
+          const isFirstHalf = pr.impactAge < pr.impactDuration * 0.55;
+          if (isFirstHalf) {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+          } else {
+            ctx.fillStyle =
+              pr.type === "purple" ? "#190233" : pr.type === "red" ? "#33000d" : "#001933";
+            ctx.fillRect(0, 0, w, h);
+            this._drawAnimeWhiteFlare(ctx, pr.x, pr.y, Math.min(w, h) * 0.48, 1.0);
+          }
         }
         ctx.restore();
         continue;
       }
 
-      // Glowing trail while rushing toward center (fades as orb engulfs screen)
-      if (pr.trail.length > 2 && p < 0.75) {
+      // Glowing trail
+      if (pr.trail.length > 2 && (pr.receding || p < 0.75)) {
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
         ctx.lineCap = "round";
-        const trailFade = 1 - p / 0.75;
+        const trailFade = pr.receding ? 1 : 1 - p / 0.75;
         const trailCol =
           pr.type === "purple" ? "#c452ff" : pr.type === "red" ? "#ff2a55" : "#00c8ff";
         for (let i = 1; i < pr.trail.length; i++) {
           const p0 = pr.trail[i - 1];
           const p1 = pr.trail[i];
           const frac = (i / pr.trail.length) * trailFade;
-          ctx.globalAlpha = frac * 0.42;
+          const segR = pr.receding ? p1.r || pr.radius : Math.min(pr.radius, 80);
+          ctx.globalAlpha = frac * (pr.receding ? 0.65 : 0.42);
           ctx.strokeStyle = trailCol;
-          ctx.lineWidth = Math.max(2, Math.min(pr.radius, 80) * 0.8 * frac);
+          ctx.lineWidth = Math.max(2, segR * 1.05 * frac);
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
           ctx.lineTo(p1.x, p1.y);
           ctx.stroke();
 
-          ctx.globalAlpha = frac * 0.65;
+          ctx.globalAlpha = frac * 0.8;
           ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = Math.max(1, Math.min(pr.radius, 80) * 0.25 * frac);
+          ctx.lineWidth = Math.max(1, segR * 0.34 * frac);
           ctx.stroke();
         }
         ctx.restore();
       }
 
-      // Smooth full-screen color-bloom veil as the orb engulfs the final 30% of the screen
-      if (p > 0.62) {
+      // Smooth full-screen color-bloom veil ONLY for front-cam engulfment (NOT receding throws!)
+      if (!pr.receding && p > 0.62) {
         const engulf = (p - 0.62) / 0.38;
         ctx.save();
         const veilCol =
@@ -985,11 +1060,14 @@ export class HollowPurpleVFX {
         ctx.restore();
       }
 
-      // Main growing energy sphere (engulfs from small -> 100% full screen!)
+      // Main orb (growing toward lens OR shrinking fast into distance!)
       this.drawOrb(ctx, pr.x, pr.y, pr.radius, pr.type, 1);
 
-      // Signature anime white light flare (intensifies right up to full-screen impact!)
-      this._drawAnimeWhiteFlare(ctx, pr.x, pr.y, Math.min(pr.radius, Math.min(w, h) * 0.62), 0.5 + p * 0.5);
+      // Anime white flare
+      const flareR = pr.receding
+        ? Math.max(16, pr.radius * 1.45)
+        : Math.min(pr.radius, Math.min(w, h) * 0.62);
+      this._drawAnimeWhiteFlare(ctx, pr.x, pr.y, flareR, pr.receding ? 0.85 : 0.5 + p * 0.5);
     }
   }
 
