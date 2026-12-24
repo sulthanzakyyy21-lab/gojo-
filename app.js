@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=11";
-import { HollowPurpleVFX } from "./vfx.js?v=11";
-import { GestureController } from "./gesture.js?v=11";
+import { CursedAudio } from "./audio.js?v=12";
+import { HollowPurpleVFX } from "./vfx.js?v=12";
+import { GestureController } from "./gesture.js?v=12";
 
 const viewport = document.getElementById("viewport");
 const video = document.getElementById("webcam");
@@ -57,6 +57,7 @@ let switchingCam = false;
 let showSkeleton = false;
 let lastVideoTime = -1;
 let latestHands = [];
+let latestHandedness = [];
 let running = false;
 
 let canvasW = window.innerWidth;
@@ -110,7 +111,7 @@ function syncNumHands() {
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
     drawerGuide.textContent =
-      "Jari ke Atas=Tahan • Arahkan ke Kamera=Lempar Merah/Biru • Rapatkan=Ungu • Buka 5 Jari/Bidik=Tembak Ungu";
+      "Tangan Kanan: Telunjuk=Merah, Tengah=Biru • Tangan Kiri: Telunjuk=Biru, Tengah=Merah • Rapatkan=Ungu";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
       "Rapatkan 2 Tangan di Tengah = Auto Gojo Seal (2 Bola Besar → Ungu → Meledak!) • Pisah Tangan = Manual";
@@ -199,7 +200,7 @@ async function initAI() {
     }, 12000);
 
     try {
-      worker = new Worker("./hand-worker.js?v=11");
+      worker = new Worker("./hand-worker.js?v=12");
       worker.onmessage = (e) => {
         const msg = e.data;
         if (!msg) return;
@@ -214,6 +215,7 @@ async function initAI() {
           finish(false);
         } else if (msg.type === "result") {
           latestHands = msg.landmarks || [];
+          latestHandedness = msg.handedness || [];
           workerBusy = false;
         }
       };
@@ -247,6 +249,7 @@ function stopCurrentStream() {
   video.classList.add("hidden-cam");
   cameraReady = false;
   latestHands = [];
+  latestHandedness = [];
   lastVideoTime = -1;
 }
 
@@ -415,6 +418,9 @@ function dispatchHandDetection(now) {
     aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
     const result = fallbackLandmarker.detectForVideo(aiCanvas, now);
     latestHands = result.landmarks || [];
+    latestHandedness = (result.handedness || []).map(
+      (h) => (h && h[0] && h[0].categoryName) || "Left"
+    );
   }
 }
 
@@ -537,7 +543,8 @@ function startLoop() {
       canvasH,
       videoRect,
       mirrored,
-      rearCam
+      rearCam,
+      latestHandedness
     );
     updateHUD(state);
 

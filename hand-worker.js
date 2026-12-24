@@ -71,7 +71,7 @@ self.onmessage = async (e) => {
     const bitmap = msg.bitmap;
     if (!handLandmarker || !bitmap) {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "result", landmarks: [] });
+      self.postMessage({ type: "result", landmarks: [], handedness: [] });
       return;
     }
 
@@ -80,9 +80,16 @@ self.onmessage = async (e) => {
       const ts = Math.max(msg.timestamp, lastTs + 1);
       lastTs = ts;
       const result = handLandmarker.detectForVideo(bitmap, ts);
-      self.postMessage({ type: "result", landmarks: result.landmarks || [] });
+      const handedness = (result.handedness || []).map(
+        (h) => (h && h[0] && h[0].categoryName) || "Left"
+      );
+      self.postMessage({
+        type: "result",
+        landmarks: result.landmarks || [],
+        handedness,
+      });
     } catch (err) {
-      self.postMessage({ type: "result", landmarks: [] });
+      self.postMessage({ type: "result", landmarks: [], handedness: [] });
     } finally {
       if (bitmap && bitmap.close) bitmap.close();
     }

@@ -33,13 +33,17 @@ function fingerStraightness(mcp, pip, tip) {
   return (v1x * v2x + v1y * v2y) / (l1 * l2);
 }
 
-function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false) {
+function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false, rawHandedness = "Left") {
   const { offsetX, offsetY, drawW, drawH } = viewRect;
   const pt = (i) => ({
     x: offsetX + (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * drawW,
     y: offsetY + landmarks[i].y * drawH,
     z: landmarks[i].z || 0,
   });
+
+  // MediaPipe assumes mirrored input; since we pass raw unmirrored camera frames,
+  // "Left" = user's physical Right hand, "Right" = user's physical Left hand.
+  const physicalHand = rawHandedness === "Right" ? "Left" : "Right";
 
   const lm = landmarks.map((_, idx) => pt(idx));
   const wrist = lm[0];
@@ -136,6 +140,7 @@ function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false) 
 
   return {
     landmarks: lm,
+    physicalHand, // "Right" (Tangan Kanan) | "Left" (Tangan Kiri)
     wrist,
     handScale,
     thumbExt,
@@ -328,14 +333,16 @@ export class GestureController {
     return false;
   }
 
-  update(dt, rawHands, w, h, viewRect, mirrored = true, rearCam = false) {
+  update(dt, rawHands, w, h, viewRect, mirrored = true, rearCam = false, rawHandedness = []) {
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
     // Rear camera POV away-pointing applies ONLY to Mode 1 Tangan (NOT Mode 2 Tangan!)
     const awayAimMode = rearCam && this.mode === "one-hand";
     const hands =
       this.mode === "demo"
         ? []
-        : (rawHands || []).map((lm) => analyzeHand(lm, rect, mirrored, awayAimMode));
+        : (rawHands || []).map((lm, i) =>
+            analyzeHand(lm, rect, mirrored, awayAimMode, rawHandedness[i] || "Left")
+          );
 
     if (this.fireCooldown > 0) {
       this.fireCooldown -= dt;
@@ -436,14 +443,19 @@ export class GestureController {
     }
 
     // 3. 2 fingers (Index + Middle strictly extended, Ring & Pinky closed) -> RED + BLUE
+    //    Tangan Kanan: Telunjuk=RED, Tengah=BLUE | Tangan Kiri: Telunjuk=BLUE, Tengah=RED
     if (hand.indexExt && hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
+      const isLeftHand = hand.physicalHand === "Left";
+      const redTip = isLeftHand ? hand.middleTip : hand.indexTip;
+      const blueTip = isLeftHand ? hand.indexTip : hand.middleTip;
+
       this.red.active = true;
       this.blue.active = true;
       this.red.radius = orbScale;
       this.blue.radius = orbScale;
 
-      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, dt);
-      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, dt);
+      this._trackOrb(this.red, redTip.x, redTip.y - orbScale * 0.28, dt);
+      this._trackOrb(this.blue, blueTip.x, blueTip.y - orbScale * 0.28, dt);
 
       const norm = 1 - (fingerGap - mergeThreshold) / Math.max(15, spreadThreshold * 1.4 - mergeThreshold);
       this.closeness = Math.max(0, Math.min(1, norm));
@@ -459,44 +471,40 @@ export class GestureController {
       return;
     }
 
-    // 4. ONLY Index finger extended -> RED (Gambar 1 = tahan & bebas ayun; Gambar 2 menghadap kamera = LEMPAR!)
-    if (hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
+    // 4. ONLY 1 finger (Index OR Middle) extended:
+    //    - Tangan Kanan: Telunjuk = RED 🔴, Jari Tengah = BLUE 🔵
+    //    - Tangan Kiri:  Telunjuk = BLUE 🔵, Jari Tengah = RED 🔴
+    const singleIndex = hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt;
+    const singleMiddle = hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt;
+
+    if (singleIndex || singleMiddle) {
       this.dualTimer = 0;
-      this.red.active = true;
-      this.blue.active = false;
-      this.blue.hold = 0;
-      this.blue.wasUp = false;
-      this.blue.aimTimer = 0;
+      const isLeftHand = hand.physicalHand === "Left";
+      const activeFinger = singleIndex ? hand.index : hand.middle;
+      const activeTip = singleIndex ? hand.indexTip : hand.middleTip;
+
+      // Determine color based on physical hand + finger:
+      // Right hand: Index -> red, Middle -> blue
+      // Left hand:  Index -> blue, Middle -> red
+      const isBlue = isLeftHand ? singleIndex : singleMiddle;
+      const type = isBlue ? "blue" : "red";
+      const orb = isBlue ? this.blue : this.red;
+      const other = isBlue ? this.red : this.blue;
+
+      orb.active = true;
+      other.active = false;
+      other.hold = 0;
+      other.wasUp = false;
+      other.aimTimer = 0;
       this.purple.active = false;
       this.closeness = 0;
-      this.red.radius = orbScale * 1.05;
-      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, dt);
-      this.red.hold += dt;
-      this.state = "RED";
+      orb.radius = orbScale * 1.05;
+      this._trackOrb(orb, activeTip.x, activeTip.y - orbScale * 0.28, dt);
+      orb.hold += dt;
+      this.state = isBlue ? "BLUE" : "RED";
 
-      if (this._updateCameraAimTrigger(this.red, hand.index, hand.handScale, dt, awayAimMode)) {
-        this._launchOrb("red", this.red.x, this.red.y, awayAimMode);
-      }
-      return;
-    }
-
-    // 5. ONLY Middle finger extended -> BLUE (Gambar 1 = tahan & bebas ayun; Gambar 2 = LEMPAR!)
-    if (hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt) {
-      this.dualTimer = 0;
-      this.red.active = false;
-      this.red.hold = 0;
-      this.red.wasUp = false;
-      this.red.aimTimer = 0;
-      this.blue.active = true;
-      this.purple.active = false;
-      this.closeness = 0;
-      this.blue.radius = orbScale * 1.05;
-      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, dt);
-      this.blue.hold += dt;
-      this.state = "BLUE";
-
-      if (this._updateCameraAimTrigger(this.blue, hand.middle, hand.handScale, dt, awayAimMode)) {
-        this._launchOrb("blue", this.blue.x, this.blue.y, awayAimMode);
+      if (this._updateCameraAimTrigger(orb, activeFinger, hand.handScale, dt, awayAimMode)) {
+        this._launchOrb(type, orb.x, orb.y, awayAimMode);
       }
       return;
     }
@@ -770,7 +778,9 @@ export class GestureController {
 
     if (h1Active) {
       this.wasWideDual = false;
-      const isBlueOnly = h1.middleExt && !h1.indexExt;
+      const isLeftHand = h1.physicalHand === "Left";
+      const singleMiddle = h1.middleExt && !h1.indexExt;
+      const isBlueOnly = isLeftHand ? !singleMiddle : singleMiddle;
       const orb = isBlueOnly ? this.blue : this.red;
       const other = isBlueOnly ? this.red : this.blue;
 
