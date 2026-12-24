@@ -1,7 +1,9 @@
 /**
- * Gesture & State Machine Controller for Gojo's Red, Blue, and Hollow Purple.
- * Now supports throwing / firing RED 🔴 and BLUE 🔵 directly (via Open Palm,
- * fast Flick/Throw motion, or the ⚡ button), as well as merging into HOLLOW PURPLE 🟣!
+ * Precision Gesture & Snap-Flick ("Nyentil") Controller for Gojo Satoru.
+ * Features:
+ *  - Adaptive velocity-aware smoothing (rock-steady when still, zero-lag when moving)
+ *  - Raw 3-frame fingertip history + relative wrist-snap detector for crisp "nyentil" / flick throws
+ *  - ALL three techniques (RED 🔴, BLUE 🔵, HOLLOW PURPLE 🟣) launch & fly AWAY before detonating!
  */
 
 function dist2D(a, b) {
@@ -24,15 +26,15 @@ function analyzeHand(landmarks, viewRect, mirrored = true) {
   const pinkyMcp = pt(17);
   const handScale = Math.max(28, dist2D(wrist, pt(9)));
 
-  const isExtended = (tipIdx, pipIdx, margin = 1.1) => {
+  const isExtended = (tipIdx, pipIdx, margin = 1.08) => {
     const dTip = dist2D(wrist, pt(tipIdx));
     const dPip = dist2D(wrist, pt(pipIdx));
     return dTip > dPip * margin;
   };
 
   const thumbExt = dist2D(pt(4), pinkyMcp) > dist2D(pt(3), pinkyMcp) * 1.12;
-  const indexExt = isExtended(8, 6, 1.1);
-  const middleExt = isExtended(12, 10, 1.1);
+  const indexExt = isExtended(8, 6, 1.08);
+  const middleExt = isExtended(12, 10, 1.08);
   const ringExt = isExtended(16, 14, 1.1);
   const pinkyExt = isExtended(20, 18, 1.1);
 
@@ -52,6 +54,7 @@ function analyzeHand(landmarks, viewRect, mirrored = true) {
 
   return {
     landmarks: landmarks.map((_, idx) => pt(idx)),
+    wrist,
     handScale,
     thumbExt,
     indexExt,
@@ -66,21 +69,38 @@ function analyzeHand(landmarks, viewRect, mirrored = true) {
   };
 }
 
+function makeOrb(radius) {
+  return {
+    active: false,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    alpha: 0,
+    radius,
+    hold: 0,
+    charge: 0,
+    hist: [], // Raw screen-space fingertip samples for accurate flick aim
+    relHist: [], // Wrist-relative fingertip samples for crisp "nyentil" finger-snap detection
+  };
+}
+
 export class GestureController {
   constructor() {
     this.mode = "one-hand"; // "one-hand" | "two-hand" | "demo"
     this.state = "IDLE"; // IDLE | RED | BLUE | DUAL | MERGING | PURPLE | FIRE
 
-    this.red = { active: false, x: 0, y: 0, vx: 0, vy: 0, alpha: 0, radius: 26, hold: 0 };
-    this.blue = { active: false, x: 0, y: 0, vx: 0, vy: 0, alpha: 0, radius: 26, hold: 0 };
-    this.purple = { active: false, x: 0, y: 0, vx: 0, vy: 0, alpha: 0, radius: 52, charge: 0 };
+    this.red = makeOrb(26);
+    this.blue = makeOrb(26);
+    this.purple = makeOrb(52);
 
+    this.clock = 0;
     this.closeness = 0;
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
     this.lostHandTimer = 0;
-    this.lastSingleType = null; // Remembers "red" or "blue" briefly so opening palm throws it!
+    this.lastSingleType = null;
     this.lastSingleTimer = 0;
 
     // Demo mouse state
@@ -88,14 +108,13 @@ export class GestureController {
       x: 400,
       y: 300,
       down: false,
-      step: 0, // 0=red, 1=dual, 2=purple
+      step: 0,
       separation: 130,
     };
 
     // Callbacks
     this.onMerge = null;
-    this.onThrow = null; // (type: "red" | "blue", x, y, vx, vy)
-    this.onFire = null; // (x, y) Hollow Purple
+    this.onThrow = null; // (type: "red" | "blue" | "purple", x, y, vx, vy)
   }
 
   setMode(newMode) {
@@ -105,12 +124,13 @@ export class GestureController {
 
   reset() {
     this.state = "IDLE";
-    this.red.active = false;
-    this.red.hold = 0;
-    this.blue.active = false;
-    this.blue.hold = 0;
-    this.purple.active = false;
-    this.purple.charge = 0;
+    for (const orb of [this.red, this.blue, this.purple]) {
+      orb.active = false;
+      orb.hold = 0;
+      orb.charge = 0;
+      orb.hist.length = 0;
+      orb.relHist.length = 0;
+    }
     this.closeness = 0;
     this.mergeTimer = 0;
     this.dualTimer = 0;
@@ -119,26 +139,22 @@ export class GestureController {
     this.lastSingleTimer = 0;
   }
 
-  /**
-   * Fires whichever technique is currently active (RED, BLUE, or HOLLOW PURPLE)!
-   */
   manualFire(w, h) {
     if (this.state === "RED" && this.red.alpha > 0.15) {
-      this._triggerThrow("red", this.red.x, this.red.y, this.red.vx, this.red.vy);
+      this._launchOrb("red", this.red.x, this.red.y, this.red.vx, this.red.vy);
       return;
     }
     if (this.state === "BLUE" && this.blue.alpha > 0.15) {
-      this._triggerThrow("blue", this.blue.x, this.blue.y, this.blue.vx, this.blue.vy);
+      this._launchOrb("blue", this.blue.x, this.blue.y, this.blue.vx, this.blue.vy);
       return;
     }
     if (this.state === "DUAL" && this.red.alpha > 0.15 && this.blue.alpha > 0.15) {
-      // Throw BOTH Red & Blue outward simultaneously!
       if (this.onThrow) {
-        this.onThrow("red", this.red.x, this.red.y, -420, -180);
-        this.onThrow("blue", this.blue.x, this.blue.y, 420, -180);
+        this.onThrow("red", this.red.x, this.red.y, -360, -140);
+        this.onThrow("blue", this.blue.x, this.blue.y, 360, -140);
       }
       this.state = "FIRE";
-      this.fireCooldown = 0.65;
+      this.fireCooldown = 0.7;
       this.red.active = false;
       this.blue.active = false;
       this.red.alpha = 0;
@@ -148,61 +164,123 @@ export class GestureController {
     }
     const fx = this.purple.alpha > 0.2 ? this.purple.x : w * 0.5;
     const fy = this.purple.alpha > 0.2 ? this.purple.y : h * 0.5;
-    this._triggerFire(fx, fy);
+    this._launchOrb("purple", fx, fy, this.purple.vx, this.purple.vy);
   }
 
-  _triggerThrow(type, x, y, vx = 0, vy = 0) {
-    if (this.fireCooldown > 0.1) return;
+  _launchOrb(type, x, y, vx = 0, vy = 0) {
+    if (this.fireCooldown > 0.08) return;
+    const isPurple = type === "purple";
     this.state = "FIRE";
-    this.fireCooldown = 0.65; // Snappy cooldown so you can throw Red/Blue rapidly!
-    this.red.active = false;
-    this.blue.active = false;
-    this.red.hold = 0;
-    this.blue.hold = 0;
-    if (type === "red") this.red.alpha = 0;
-    if (type === "blue") this.blue.alpha = 0;
-    this.closeness = 0;
-    this.lastSingleType = null;
-    this.lastSingleTimer = 0;
-    if (this.onThrow) this.onThrow(type, x, y, vx, vy);
-  }
+    this.fireCooldown = isPurple ? 1.35 : 0.72;
 
-  _triggerFire(x, y) {
-    if (this.fireCooldown > 0.15) return;
-    this.state = "FIRE";
-    this.fireCooldown = 1.2;
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
-    this.purple.alpha = 0;
+    this.red.hold = 0;
+    this.blue.hold = 0;
     this.purple.charge = 0;
+    this.red.hist.length = 0;
+    this.blue.hist.length = 0;
+    this.purple.hist.length = 0;
+    this.red.relHist.length = 0;
+    this.blue.relHist.length = 0;
+    this.purple.relHist.length = 0;
+
+    if (type === "red") this.red.alpha = 0;
+    if (type === "blue") this.blue.alpha = 0;
+    if (type === "purple") this.purple.alpha = 0;
+
     this.closeness = 0;
     this.lastSingleType = null;
     this.lastSingleTimer = 0;
-    if (this.onFire) this.onFire(x, y);
+
+    if (this.onThrow) this.onThrow(type, x, y, vx, vy);
   }
 
-  _smoothPos(orb, tx, ty, dt, speed = 18) {
+  /**
+   * Adaptive precision tracker:
+   *  - Steady when still (zero jitter)
+   *  - Snappy when moving (pinpoint fingertip tracking)
+   *  - Records raw screen-space + wrist-relative history for accurate "nyentil" flick detection
+   */
+  _trackOrb(orb, tx, ty, wrist, dt) {
     if (orb.alpha < 0.05) {
       orb.x = tx;
       orb.y = ty;
       orb.vx = 0;
       orb.vy = 0;
+      orb.hist.length = 0;
+      orb.relHist.length = 0;
     } else {
-      const prevX = orb.x;
-      const prevY = orb.y;
+      const move = Math.hypot(tx - orb.x, ty - orb.y);
+      // Faster follow speed as finger moves more -> super precise!
+      const speed = Math.min(40, 18 + move * 0.65);
       const k = 1 - Math.exp(-speed * dt);
       orb.x = lerp(orb.x, tx, k);
       orb.y = lerp(orb.y, ty, k);
-      const safeDt = Math.max(0.008, dt);
-      const instVx = (orb.x - prevX) / safeDt;
-      const instVy = (orb.y - prevY) / safeDt;
-      orb.vx = lerp(orb.vx, instVx, 0.45);
-      orb.vy = lerp(orb.vy, instVy, 0.45);
+    }
+
+    const now = this.clock;
+    // Only push when position actually changed (new MediaPipe frame) so velocity isn't diluted to 0!
+    const last = orb.hist[orb.hist.length - 1];
+    if (!last || Math.hypot(tx - last.x, ty - last.y) > 0.35 || now - last.t > 0.055) {
+      orb.hist.push({ x: tx, y: ty, t: now });
+      if (wrist) {
+        orb.relHist.push({ x: tx - wrist.x, y: ty - wrist.y, t: now });
+      }
+      // Keep ~120ms window
+      while (orb.hist.length > 2 && now - orb.hist[0].t > 0.12) orb.hist.shift();
+      while (orb.relHist.length > 2 && now - orb.relHist[0].t > 0.12) orb.relHist.shift();
+    }
+
+    // Compute clean instantaneous raw throw velocity over the recent window
+    if (orb.hist.length >= 2) {
+      const oldest = orb.hist[0];
+      const newest = orb.hist[orb.hist.length - 1];
+      const span = newest.t - oldest.t;
+      if (span >= 0.02) {
+        orb.vx = (newest.x - oldest.x) / span;
+        orb.vy = (newest.y - oldest.y) / span;
+      }
     }
   }
 
+  /**
+   * Detects BOTH:
+   *  1. Quick directional flick / ayunan jari (raw screen speed)
+   *  2. Crisp "nyentil" finger snap (fingertip snaps sharply relative to wrist even if palm stays still!)
+   */
+  _checkFlick(orb, handScale, minHold = 0.24) {
+    if (orb.hold < minHold || orb.hist.length < 2) return null;
+
+    // 1. Directional whip / flick speed
+    const rawSpeed = Math.hypot(orb.vx, orb.vy);
+    const whipThreshold = handScale * 5.8;
+    if (rawSpeed >= whipThreshold) {
+      return { vx: orb.vx, vy: orb.vy };
+    }
+
+    // 2. Crisp "nyentil" finger-snap (wrist-relative fingertip snap!)
+    if (orb.relHist.length >= 2) {
+      const rOld = orb.relHist[0];
+      const rNew = orb.relHist[orb.relHist.length - 1];
+      const rSpan = rNew.t - rOld.t;
+      if (rSpan >= 0.02) {
+        const rvx = (rNew.x - rOld.x) / rSpan;
+        const rvy = (rNew.y - rOld.y) / rSpan;
+        const relSpeed = Math.hypot(rvx, rvy);
+        if (relSpeed >= handScale * 4.6) {
+          // Use wrist-relative snap direction (or screen velocity if stronger)
+          return rawSpeed > 180 ? { vx: orb.vx, vy: orb.vy } : { vx: rvx * 1.15, vy: rvy * 1.15 };
+        }
+      }
+    }
+
+    return null;
+  }
+
   update(dt, rawHands, w, h, viewRect, mirrored = true) {
+    this.clock += dt;
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
     const hands =
       this.mode === "demo" ? [] : (rawHands || []).map((lm) => analyzeHand(lm, rect, mirrored));
@@ -212,7 +290,6 @@ export class GestureController {
       if (this.lastSingleTimer === 0) this.lastSingleType = null;
     }
 
-    // Cooldown after firing (still return analyzedHands for residual hand afterglow!)
     if (this.fireCooldown > 0) {
       this.fireCooldown -= dt;
       if (this.fireCooldown <= 0) {
@@ -248,6 +325,7 @@ export class GestureController {
         this.purple.active = false;
         this.red.hold = 0;
         this.blue.hold = 0;
+        this.purple.hold = 0;
         this.purple.charge = 0;
         this.closeness = 0;
         this.state = "IDLE";
@@ -260,63 +338,71 @@ export class GestureController {
     const mergeThreshold = hand.handScale * 0.42;
     const spreadThreshold = hand.handScale * 0.56;
     const orbScale = Math.max(20, Math.min(44, hand.handScale * 0.24));
-    const flickThreshold = hand.handScale * 11.5;
 
-    // 1. If Hollow Purple is formed:
+    // 1. HOLLOW PURPLE active -> flick ("nyentil") OR open palm launches it AWAY first, then detonates!
     if (this.state === "PURPLE") {
       if (hand.extendedCount === 0) {
         this.purple.active = false;
         this.purple.charge = 0;
+        this.purple.hold = 0;
         this.state = "IDLE";
         return;
       }
 
       this.purple.active = true;
-      this.purple.charge = Math.min(1, this.purple.charge + dt * 1.4);
+      this.purple.hold += dt;
+      this.purple.charge = Math.min(1, this.purple.charge + dt * 1.45);
       const anchorX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
-      const anchorY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.7;
-      this._smoothPos(this.purple, anchorX, anchorY, dt, 16);
-      this.purple.radius = orbScale * (1.8 + this.purple.charge * 0.65);
+      const anchorY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.45;
+      this._trackOrb(this.purple, anchorX, anchorY, hand.wrist, dt);
+      this.purple.radius = orbScale * (1.75 + this.purple.charge * 0.65);
 
-      const speed = Math.hypot(this.purple.vx, this.purple.vy);
-      if ((hand.isOpenPalm || speed > flickThreshold * 1.15) && this.purple.charge >= 0.32) {
-        this._triggerFire(this.purple.x, this.purple.y);
+      const flick = this._checkFlick(this.purple, hand.handScale, 0.28);
+      if (flick) {
+        this._launchOrb("purple", this.purple.x, this.purple.y, flick.vx, flick.vy);
+        return;
+      }
+      if (hand.isOpenPalm && this.purple.charge >= 0.3) {
+        this._launchOrb("purple", this.purple.x, this.purple.y, this.purple.vx, this.purple.vy);
       }
       return;
     }
 
-    // 2. Merging transition animation
+    // 2. Merging transition
     if (this.state === "MERGING") {
       this.mergeTimer += dt;
       const midX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
-      const midY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.6;
-      this._smoothPos(this.red, midX, midY, dt, 22);
-      this._smoothPos(this.blue, midX, midY, dt, 22);
+      const midY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.4;
+      this._trackOrb(this.red, midX, midY, hand.wrist, dt);
+      this._trackOrb(this.blue, midX, midY, hand.wrist, dt);
       this.closeness = 1;
 
-      if (this.mergeTimer >= 0.22) {
+      if (this.mergeTimer >= 0.2) {
         this.red.active = false;
         this.blue.active = false;
         this.purple.active = true;
         this.purple.x = midX;
         this.purple.y = midY;
         this.purple.alpha = 1;
-        this.purple.charge = 0.2;
+        this.purple.hold = 0;
+        this.purple.charge = 0.22;
+        this.purple.hist.length = 0;
+        this.purple.relHist.length = 0;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
       return;
     }
 
-    // 3. Open Palm while RED or BLUE was just held -> THROW RED or BLUE!
+    // 3. Open Palm right after holding RED or BLUE -> throw RED or BLUE!
     if (hand.isOpenPalm && this.lastSingleType && this.lastSingleTimer > 0) {
       const type = this.lastSingleType;
       const orb = type === "red" ? this.red : this.blue;
-      this._triggerThrow(type, orb.x || hand.palmCenter.x, orb.y || hand.palmCenter.y, orb.vx, orb.vy);
+      this._launchOrb(type, orb.x || hand.palmCenter.x, orb.y || hand.palmCenter.y, orb.vx, orb.vy);
       return;
     }
 
-    // 4. 2 fingers (Index + Middle) extended -> RED + BLUE
+    // 4. 2 fingers (Index + Middle) extended -> RED + BLUE (with full-range lightning!)
     if (hand.indexExt && hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
       this.lastSingleType = null;
       this.lastSingleTimer = 0;
@@ -325,14 +411,14 @@ export class GestureController {
       this.red.radius = orbScale;
       this.blue.radius = orbScale;
 
-      this._smoothPos(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.5, dt, 20);
-      this._smoothPos(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.5, dt, 20);
+      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, hand.wrist, dt);
+      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, hand.wrist, dt);
 
       const norm = 1 - (fingerGap - mergeThreshold) / Math.max(15, spreadThreshold * 1.4 - mergeThreshold);
       this.closeness = Math.max(0, Math.min(1, norm));
       this.dualTimer += dt;
 
-      if (fingerGap <= mergeThreshold && this.state === "DUAL" && this.dualTimer >= 0.3) {
+      if (fingerGap <= mergeThreshold && this.state === "DUAL" && this.dualTimer >= 0.28) {
         this.state = "MERGING";
         this.mergeTimer = 0;
         this.dualTimer = 0;
@@ -342,7 +428,7 @@ export class GestureController {
       return;
     }
 
-    // 5. 1 finger (Index only) extended -> RED (can be thrown via Flick or Open Palm!)
+    // 5. Index only -> RED (snap/nyentil OR open palm throws RED away!)
     if (hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
       this.dualTimer = 0;
       this.red.active = true;
@@ -350,24 +436,24 @@ export class GestureController {
       this.blue.hold = 0;
       this.purple.active = false;
       this.closeness = 0;
-      this.red.radius = orbScale * 1.08;
-      this._smoothPos(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.55, dt, 20);
+      this.red.radius = orbScale * 1.05;
+      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, hand.wrist, dt);
       this.red.hold += dt;
       this.state = "RED";
 
-      if (this.red.hold >= 0.22) {
+      if (this.red.hold >= 0.2) {
         this.lastSingleType = "red";
         this.lastSingleTimer = 0.45;
       }
 
-      // Fast flick/throw motion launches RED along throw trajectory!
-      if (this.red.hold >= 0.32 && Math.hypot(this.red.vx, this.red.vy) > flickThreshold) {
-        this._triggerThrow("red", this.red.x, this.red.y, this.red.vx, this.red.vy);
+      const flick = this._checkFlick(this.red, hand.handScale, 0.24);
+      if (flick) {
+        this._launchOrb("red", this.red.x, this.red.y, flick.vx, flick.vy);
       }
       return;
     }
 
-    // 6. 1 finger (Middle only) extended -> BLUE (can be thrown via Flick or Open Palm!)
+    // 6. Middle only -> BLUE (snap/nyentil OR open palm throws BLUE away!)
     if (hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt) {
       this.dualTimer = 0;
       this.red.active = false;
@@ -375,24 +461,34 @@ export class GestureController {
       this.blue.active = true;
       this.purple.active = false;
       this.closeness = 0;
-      this.blue.radius = orbScale * 1.08;
-      this._smoothPos(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.55, dt, 20);
+      this.blue.radius = orbScale * 1.05;
+      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, hand.wrist, dt);
       this.blue.hold += dt;
       this.state = "BLUE";
 
-      if (this.blue.hold >= 0.22) {
+      if (this.blue.hold >= 0.2) {
         this.lastSingleType = "blue";
         this.lastSingleTimer = 0.45;
       }
 
-      // Fast flick/throw motion launches BLUE along throw trajectory!
-      if (this.blue.hold >= 0.32 && Math.hypot(this.blue.vx, this.blue.vy) > flickThreshold) {
-        this._triggerThrow("blue", this.blue.x, this.blue.y, this.blue.vx, this.blue.vy);
+      const flick = this._checkFlick(this.blue, hand.handScale, 0.24);
+      if (flick) {
+        this._launchOrb("blue", this.blue.x, this.blue.y, flick.vx, flick.vy);
       }
       return;
     }
 
-    // Otherwise idle
+    // Quick finger curl right after holding RED or BLUE ("sentilan" curling fingertip fast!)
+    if (this.lastSingleType && this.lastSingleTimer > 0.22 && hand.extendedCount === 0) {
+      const type = this.lastSingleType;
+      const orb = type === "red" ? this.red : this.blue;
+      const flick = this._checkFlick(orb, hand.handScale, 0.18);
+      if (flick) {
+        this._launchOrb(type, orb.x, orb.y, flick.vx, flick.vy);
+        return;
+      }
+    }
+
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
@@ -411,6 +507,7 @@ export class GestureController {
         this.purple.active = false;
         this.red.hold = 0;
         this.blue.hold = 0;
+        this.purple.hold = 0;
         this.purple.charge = 0;
         this.closeness = 0;
         this.state = "IDLE";
@@ -424,26 +521,31 @@ export class GestureController {
     const h2 = sorted[1];
 
     const avgScale = h2 ? (h1.handScale + h2.handScale) * 0.5 : h1.handScale;
-    const orbScale = Math.max(22, Math.min(48, avgScale * 0.26));
-    const flickThreshold = avgScale * 11.5;
+    const orbScale = Math.max(22, Math.min(48, avgScale * 0.25));
     const getTip = (h) => (h.indexExt ? h.indexTip : h.middleExt ? h.middleTip : h.indexTip);
 
     if (this.state === "PURPLE") {
       this.purple.active = true;
-      this.purple.charge = Math.min(1, this.purple.charge + dt * 1.35);
+      this.purple.hold += dt;
+      this.purple.charge = Math.min(1, this.purple.charge + dt * 1.4);
 
       const t1 = getTip(h1);
       const t2 = h2 ? getTip(h2) : null;
       const anchor = t2
         ? { x: (t1.x + t2.x) * 0.5, y: (t1.y + t2.y) * 0.5 }
-        : { x: t1.x, y: t1.y - orbScale * 0.6 };
+        : { x: t1.x, y: t1.y - orbScale * 0.4 };
 
-      this._smoothPos(this.purple, anchor.x, anchor.y, dt, 16);
-      this.purple.radius = orbScale * (1.9 + this.purple.charge * 0.75);
+      this._trackOrb(this.purple, anchor.x, anchor.y, h1.wrist, dt);
+      this.purple.radius = orbScale * (1.85 + this.purple.charge * 0.72);
 
+      const flick = this._checkFlick(this.purple, avgScale, 0.28);
+      if (flick) {
+        this._launchOrb("purple", this.purple.x, this.purple.y, flick.vx, flick.vy);
+        return;
+      }
       const anyOpenPalm = hands.some((h) => h.isOpenPalm);
-      if (anyOpenPalm && this.purple.charge >= 0.32) {
-        this._triggerFire(this.purple.x, this.purple.y);
+      if (anyOpenPalm && this.purple.charge >= 0.3) {
+        this._launchOrb("purple", this.purple.x, this.purple.y, this.purple.vx, this.purple.vy);
       }
       return;
     }
@@ -454,18 +556,21 @@ export class GestureController {
       const t2 = h2 ? getTip(h2) : null;
       const midX = t2 ? (t1.x + t2.x) * 0.5 : t1.x;
       const midY = t2 ? (t1.y + t2.y) * 0.5 : t1.y;
-      this._smoothPos(this.red, midX, midY, dt, 24);
-      this._smoothPos(this.blue, midX, midY, dt, 24);
+      this._trackOrb(this.red, midX, midY, h1.wrist, dt);
+      this._trackOrb(this.blue, midX, midY, h2 ? h2.wrist : h1.wrist, dt);
       this.closeness = 1;
 
-      if (this.mergeTimer >= 0.24) {
+      if (this.mergeTimer >= 0.22) {
         this.red.active = false;
         this.blue.active = false;
         this.purple.active = true;
         this.purple.x = midX;
         this.purple.y = midY;
         this.purple.alpha = 1;
+        this.purple.hold = 0;
         this.purple.charge = 0.25;
+        this.purple.hist.length = 0;
+        this.purple.relHist.length = 0;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
@@ -483,24 +588,28 @@ export class GestureController {
 
       const t1 = getTip(h1);
       const t2 = getTip(h2);
-      this._smoothPos(this.red, t1.x, t1.y - orbScale * 0.4, dt, 20);
-      this._smoothPos(this.blue, t2.x, t2.y - orbScale * 0.4, dt, 20);
+      this._trackOrb(this.red, t1.x, t1.y - orbScale * 0.28, h1.wrist, dt);
+      this._trackOrb(this.blue, t2.x, t2.y - orbScale * 0.28, h2.wrist, dt);
       this.red.hold += dt;
       this.blue.hold += dt;
 
-      // Allow throwing individual Red or Blue by flicking or opening one hand!
-      if (this.red.hold >= 0.35 && (h1.isOpenPalm || Math.hypot(this.red.vx, this.red.vy) > flickThreshold)) {
-        this._triggerThrow("red", this.red.x, this.red.y, this.red.vx, this.red.vy);
+      // Flick or open either hand to throw Red or Blue individually!
+      const redFlick = this._checkFlick(this.red, h1.handScale, 0.3);
+      if (redFlick || (this.red.hold >= 0.32 && h1.isOpenPalm)) {
+        const v = redFlick || { vx: this.red.vx, vy: this.red.vy };
+        this._launchOrb("red", this.red.x, this.red.y, v.vx, v.vy);
         return;
       }
-      if (this.blue.hold >= 0.35 && (h2.isOpenPalm || Math.hypot(this.blue.vx, this.blue.vy) > flickThreshold)) {
-        this._triggerThrow("blue", this.blue.x, this.blue.y, this.blue.vx, this.blue.vy);
+      const blueFlick = this._checkFlick(this.blue, h2.handScale, 0.3);
+      if (blueFlick || (this.blue.hold >= 0.32 && h2.isOpenPalm)) {
+        const v = blueFlick || { vx: this.blue.vx, vy: this.blue.vy };
+        this._launchOrb("blue", this.blue.x, this.blue.y, v.vx, v.vy);
         return;
       }
 
       const gap = dist2D(this.red, this.blue);
       const mergeThreshold = avgScale * 0.95;
-      const maxLinkGap = avgScale * 3.4;
+      const maxLinkGap = avgScale * 3.6;
       this.closeness = Math.max(0, Math.min(1, 1 - (gap - mergeThreshold) / (maxLinkGap - mergeThreshold)));
 
       if (gap <= mergeThreshold) {
@@ -513,7 +622,6 @@ export class GestureController {
     }
 
     if (h1Active) {
-      // Single hand in 2-hand mode: middle finger = Blue, otherwise = Red; can throw via Open Palm or Flick!
       const isBlueOnly = h1.middleExt && !h1.indexExt;
       const orb = isBlueOnly ? this.blue : this.red;
       const other = isBlueOnly ? this.red : this.blue;
@@ -521,7 +629,7 @@ export class GestureController {
 
       if (h1.isOpenPalm && this.lastSingleType && this.lastSingleTimer > 0) {
         const prevOrb = this.lastSingleType === "red" ? this.red : this.blue;
-        this._triggerThrow(this.lastSingleType, prevOrb.x, prevOrb.y, prevOrb.vx, prevOrb.vy);
+        this._launchOrb(this.lastSingleType, prevOrb.x, prevOrb.y, prevOrb.vx, prevOrb.vy);
         return;
       }
 
@@ -530,18 +638,20 @@ export class GestureController {
       other.hold = 0;
       this.purple.active = false;
       this.closeness = 0;
-      orb.radius = orbScale * 1.1;
+      orb.radius = orbScale * 1.05;
       const t1 = getTip(h1);
-      this._smoothPos(orb, t1.x, t1.y - orbScale * 0.45, dt, 20);
+      this._trackOrb(orb, t1.x, t1.y - orbScale * 0.28, h1.wrist, dt);
       orb.hold += dt;
       this.state = isBlueOnly ? "BLUE" : "RED";
 
-      if (orb.hold >= 0.22) {
+      if (orb.hold >= 0.2) {
         this.lastSingleType = type;
         this.lastSingleTimer = 0.45;
       }
-      if (orb.hold >= 0.32 && Math.hypot(orb.vx, orb.vy) > flickThreshold) {
-        this._triggerThrow(type, orb.x, orb.y, orb.vx, orb.vy);
+
+      const flick = this._checkFlick(orb, h1.handScale, 0.24);
+      if (flick) {
+        this._launchOrb(type, orb.x, orb.y, flick.vx, flick.vy);
       }
       return;
     }
@@ -566,7 +676,7 @@ export class GestureController {
       this.purple.active = false;
       this.closeness = 0;
       this.red.radius = 34;
-      this._smoothPos(this.red, cx, cy, dt, 18);
+      this._trackOrb(this.red, cx, cy, null, dt);
     } else if (this.demo.step === 1) {
       this.state = "BLUE";
       this.red.active = false;
@@ -574,7 +684,7 @@ export class GestureController {
       this.purple.active = false;
       this.closeness = 0;
       this.blue.radius = 34;
-      this._smoothPos(this.blue, cx, cy, dt, 18);
+      this._trackOrb(this.blue, cx, cy, null, dt);
     } else if (this.demo.step === 2) {
       this.state = "DUAL";
       this.red.active = true;
@@ -582,11 +692,11 @@ export class GestureController {
       this.purple.active = false;
       this.red.radius = 34;
       this.blue.radius = 34;
-      const sep = this.demo.down ? Math.max(20, this.demo.separation - dt * 160) : 135;
+      const sep = this.demo.down ? Math.max(20, this.demo.separation - dt * 180) : 220;
       this.demo.separation = sep;
-      this._smoothPos(this.red, cx - sep * 0.5, cy, dt, 18);
-      this._smoothPos(this.blue, cx + sep * 0.5, cy, dt, 18);
-      this.closeness = Math.max(0, Math.min(1, 1 - (sep - 24) / 130));
+      this._trackOrb(this.red, cx - sep * 0.5, cy, null, dt);
+      this._trackOrb(this.blue, cx + sep * 0.5, cy, null, dt);
+      this.closeness = Math.max(0, Math.min(1, 1 - (sep - 24) / 210));
       if (sep <= 26) {
         this.demo.step = 3;
         this.red.active = false;
@@ -606,7 +716,7 @@ export class GestureController {
       this.purple.active = true;
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.2);
       this.purple.radius = 58 + this.purple.charge * 28;
-      this._smoothPos(this.purple, cx, cy, dt, 14);
+      this._trackOrb(this.purple, cx, cy, null, dt);
     }
   }
 
@@ -616,14 +726,14 @@ export class GestureController {
       this.demo.step = 1;
     } else if (this.demo.step === 1) {
       this.demo.step = 2;
-      this.demo.separation = 140;
+      this.demo.separation = 220;
     } else if (this.demo.step === 2) {
       this.demo.down = true;
     } else if (this.demo.step === 3) {
       this.manualFire(w, h);
       this.demo.step = 0;
       this.demo.down = false;
-      this.demo.separation = 140;
+      this.demo.separation = 220;
     }
   }
 

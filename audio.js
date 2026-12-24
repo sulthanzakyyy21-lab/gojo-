@@ -123,6 +123,29 @@ export class CursedAudio {
     oscHi.stop(now + 0.75);
   }
 
+  playLaunch(type) {
+    if (!this.ctx || !this.enabled) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const isPurple = type === "purple";
+
+    // Crisp finger-snap / whoosh launch sound as the orb zips away
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(isPurple ? 520 : 680, now);
+    osc.frequency.exponentialRampToValueAtTime(isPurple ? 110 : 190, now + 0.24);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(isPurple ? 0.38 : 0.28, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+
+    osc.connect(gain);
+    gain.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.28);
+  }
+
   playThrow(type) {
     if (!this.ctx || !this.enabled) return;
     const ctx = this.ctx;

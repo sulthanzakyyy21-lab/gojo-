@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=4";
-import { HollowPurpleVFX } from "./vfx.js?v=4";
-import { GestureController } from "./gesture.js?v=4";
+import { CursedAudio } from "./audio.js?v=5";
+import { HollowPurpleVFX } from "./vfx.js?v=5";
+import { GestureController } from "./gesture.js?v=5";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -56,12 +56,15 @@ gesture.onMerge = (x, y) => {
 
 gesture.onThrow = (type, x, y, vx, vy) => {
   vfx.triggerThrow(type, x, y, vx, vy, canvasW, canvasH);
-  audio.playThrow(type);
+  audio.playLaunch(type);
 };
 
-gesture.onFire = (x, y) => {
-  vfx.triggerFire(x, y, canvasW, canvasH);
-  audio.playFire();
+vfx.onProjectileDetonate = (type) => {
+  if (type === "purple") {
+    audio.playFire();
+  } else {
+    audio.playThrow(type);
+  }
 };
 
 function resizeCanvas() {
@@ -354,17 +357,17 @@ function updateHUD(state) {
         ? "Sentuh Layar"
         : "Angkat Telunjuk / Tengah";
   } else if (state === "RED") {
-    stateText.textContent = "RED 赫 • Ayun/Buka=Lempar";
+    stateText.textContent = "RED 赫 • Sentil / Buka = Lempar";
   } else if (state === "BLUE") {
-    stateText.textContent = "BLUE 蒼 • Ayun/Buka=Lempar";
+    stateText.textContent = "BLUE 蒼 • Sentil / Buka = Lempar";
   } else if (state === "DUAL") {
-    stateText.textContent = "RED + BLUE • Rapatkan!";
+    stateText.textContent = "RED ⚡ BLUE • Rapatkan!";
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
-    stateText.textContent = "PURPLE 茈 • Buka 5 Jari!";
+    stateText.textContent = "PURPLE 茈 • Sentil / Buka!";
   } else if (state === "FIRE") {
-    stateText.textContent = "💥 TEMBAK!";
+    stateText.textContent = "💥 MELUNCUR!";
   }
 }
 
@@ -391,8 +394,8 @@ function startLoop() {
 
     const mirrored = facingMode === "user";
 
-    // Run MediaPipe inference (throttled ~22Hz on mobile so 60FPS render loop never stalls!)
-    const detectInterval = isMobile ? 45 : 0;
+    // Run MediaPipe inference (~30Hz on mobile for pinpoint flick accuracy without stalling 60FPS render)
+    const detectInterval = isMobile ? 32 : 0;
     if (
       gesture.mode !== "demo" &&
       cameraReady &&
@@ -459,8 +462,8 @@ function startLoop() {
     vfx.drawAfterEffects(ctx, canvasW, canvasH, handAnchor);
     drawHandSkeleton(analyzedHands);
 
-    // Draw Red & Blue magnetic lightning when approaching
-    if (gesture.red.alpha > 0.2 && gesture.blue.alpha > 0.2) {
+    // ALWAYS draw crackling Red <-> Blue lightning bridge whenever BOTH orbs are active (even far apart!)
+    if (gesture.red.alpha > 0.15 && gesture.blue.alpha > 0.15) {
       vfx.drawMagneticLink(
         ctx,
         gesture.red.x,

@@ -28,6 +28,9 @@ export class HollowPurpleVFX {
     this.shards = [];
     this.rgbSplit = 0;
 
+    // Optional callback fired at the exact moment a thrown orb detonates in the distance
+    this.onProjectileDetonate = null;
+
     // Pre-bake glow & smoke sprites ONCE for ultra-fast GPU blitting
     this.sprites = {
       red: this._bakeOrbSprite(128, "#ffffff", "#ff2a55", "rgba(210,0,40,0.32)"),
@@ -112,56 +115,79 @@ export class HollowPurpleVFX {
   }
 
   /**
-   * Throw / fire Cursed Technique Reversal: RED (Aka) or Lapse: BLUE (Ao)!
-   * Flies across the screen along throw velocity (vx, vy) or blasts straight toward camera.
+   * Launch RED, BLUE, or HOLLOW PURPLE as a flying projectile that visibly
+   * flies AWAY into the distance (shrinking in 3D perspective with energy rings & trail)
+   * and ONLY THEN detonates!
    */
   triggerThrow(type, x, y, vx, vy, canvasW, canvasH) {
+    const isPurple = type === "purple";
     const isRed = type === "red";
     const speed = Math.hypot(vx, vy);
-    const hasDir = speed > 140;
+    const hasDir = speed > 110;
 
-    // Normalize throw velocity (if fired by open-palm without flick, launch forward/upward slightly & expand!)
-    const launchSpeed = hasDir ? Math.min(1350, Math.max(580, speed * 1.15)) : 0;
-    const dirX = hasDir ? vx / speed : 0;
-    const dirY = hasDir ? vy / speed : 0;
+    // Aim point: fly along flick direction toward depth, or toward upper-center horizon if snapped straight ahead
+    let targetVx, targetVy;
+    if (hasDir) {
+      const launchSpeed = Math.min(1150, Math.max(460, speed * 0.72));
+      targetVx = (vx / speed) * launchSpeed;
+      targetVy = (vy / speed) * launchSpeed;
+    } else {
+      // Straight-ahead throw: pull slightly toward screen horizon center so it clearly recedes away!
+      const dx = canvasW * 0.5 - x;
+      const dy = canvasH * 0.42 - y;
+      targetVx = dx * 1.1;
+      targetVy = dy * 1.1 - 80;
+    }
 
-    this.shake = Math.max(this.shake, isRed ? 18 : 14);
-    this.flash = isRed ? 0.36 : 0.3;
-    this.flashColor = isRed ? "#ff4d73" : "#40d4ff";
-    this.kanjiText = isRed ? "術式反転「赫」" : "術式順転「蒼」";
-    this.kanjiSub = isRed ? "REVERSAL : RED" : "LAPSE : BLUE";
-    this.kanjiColor = isRed ? "#ff2a55" : "#00b8ff";
-    this.kanjiAlpha = 1.05;
+    this.shake = Math.max(this.shake, isPurple ? 12 : 8);
+    this.flash = isPurple ? 0.25 : 0.16;
+    this.flashColor = isPurple ? "#d98cff" : isRed ? "#ff4d73" : "#40d4ff";
 
     this.projectiles.push({
       type,
       x,
       y,
-      vx: dirX * launchSpeed,
-      vy: dirY * launchSpeed,
-      directed: hasDir,
+      vx: targetVx,
+      vy: targetVy,
       age: 0,
-      flyDuration: hasDir ? 0.36 : 0.16,
-      detonated: false,
-      radius: 34,
+      flyDuration: isPurple ? 0.64 : 0.56,
+      startRadius: isPurple ? 56 : 34,
+      radius: isPurple ? 56 : 34,
+      ringTimer: 0,
+      trail: [{ x, y }],
       canvasW,
       canvasH,
     });
 
-    // Launch burst ring
+    // Crisp launch-snap ring right at fingertip release point
     this.shockwaves.push({
       x,
       y,
-      r: 14,
-      maxR: 190,
-      speed: 820,
-      color: isRed ? "rgba(255, 65, 100, 0.95)" : "rgba(40, 210, 255, 0.95)",
-      lineWidth: 5,
+      r: 10,
+      maxR: isPurple ? 180 : 120,
+      speed: 680,
+      color: isPurple
+        ? "rgba(215, 130, 255, 0.95)"
+        : isRed
+        ? "rgba(255, 70, 105, 0.95)"
+        : "rgba(40, 210, 255, 0.95)",
+      lineWidth: 4,
     });
   }
 
   _detonateProjectile(proj) {
     const { type, x, y, canvasW, canvasH } = proj;
+
+    if (this.onProjectileDetonate) {
+      this.onProjectileDetonate(type, x, y);
+    }
+
+    // HOLLOW PURPLE detonates into the full Void Shatter + Blackout destruction!
+    if (type === "purple") {
+      this.triggerFire(x, y, canvasW, canvasH);
+      return;
+    }
+
     const isRed = type === "red";
     const maxR = Math.min(canvasW, canvasH) * (isRed ? 0.62 : 0.56);
 
@@ -169,6 +195,10 @@ export class HollowPurpleVFX {
     this.flash = Math.max(this.flash, isRed ? 0.52 : 0.42);
     this.flashColor = isRed ? "#ff8ca3" : "#9be8ff";
     this.rgbSplit = Math.max(this.rgbSplit, 0.55);
+    this.kanjiText = isRed ? "術式反転「赫」" : "術式順転「蒼」";
+    this.kanjiSub = isRed ? "REVERSAL : RED" : "LAPSE : BLUE";
+    this.kanjiColor = isRed ? "#ff2a55" : "#00b8ff";
+    this.kanjiAlpha = 1.05;
 
     // Signature shockwaves
     for (let k = 0; k < 2; k++) {
@@ -527,26 +557,69 @@ export class HollowPurpleVFX {
     const effectiveVignette = Math.max(targetVignette, afterVignette);
     this.vignetteLevel += (effectiveVignette - this.vignetteLevel) * Math.min(1, dt * 6);
 
-    // Update thrown Red / Blue projectiles
+    // Update thrown Red / Blue / Purple projectiles flying AWAY into the distance
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
       pr.age += dt;
+      const progress = Math.min(1, pr.age / pr.flyDuration);
+
+      // Perspective deceleration + shrinking radius as the orb travels farther away!
+      const dragPow = Math.pow(0.965, dt * 60);
+      pr.vx *= dragPow;
+      pr.vy *= dragPow;
       pr.x += pr.vx * dt;
       pr.y += pr.vy * dt;
-      pr.radius += (pr.directed ? 95 : 220) * dt;
+
+      // Shrink smoothly from 1.0 -> 0.34 for unmistakable "lempar menjauh" depth!
+      const depthScale = 1 - progress * 0.66;
+      pr.radius = Math.max(10, pr.startRadius * depthScale);
+
+      // Record glowing flight comet trail
+      pr.trail.push({ x: pr.x, y: pr.y, r: pr.radius });
+      if (pr.trail.length > 14) pr.trail.shift();
+
+      // Periodic depth rings left behind in mid-air to sell forward distance travel
+      pr.ringTimer += dt;
+      if (pr.ringTimer >= 0.085) {
+        pr.ringTimer = 0;
+        const ringCol =
+          pr.type === "purple"
+            ? "rgba(205, 120, 255, 0.72)"
+            : pr.type === "red"
+            ? "rgba(255, 75, 110, 0.72)"
+            : "rgba(50, 215, 255, 0.72)";
+        this.shockwaves.push({
+          x: pr.x,
+          y: pr.y,
+          r: pr.radius * 0.7,
+          maxR: pr.radius * 2.5,
+          speed: 240,
+          color: ringCol,
+          lineWidth: 2.5,
+        });
+      }
 
       // Trail particles while flying
       if (pr.type === "red") {
-        this.spawnRedParticles(pr.x, pr.y, pr.radius * 0.8, 1);
+        this.spawnRedParticles(pr.x, pr.y, pr.radius * 0.85, 1);
+      } else if (pr.type === "blue") {
+        this.spawnBlueParticles(pr.x, pr.y, pr.radius * 0.85, 1);
       } else {
-        this.spawnBlueParticles(pr.x, pr.y, pr.radius * 0.8, 1);
+        this.spawnPurpleParticles(pr.x, pr.y, pr.radius * 0.9, 1);
       }
 
-      const outOfBounds =
-        pr.x < 40 || pr.x > pr.canvasW - 40 || pr.y < 40 || pr.y > pr.canvasH - 40;
-      if (pr.age >= pr.flyDuration || (pr.directed && outOfBounds)) {
-        pr.x = Math.max(40, Math.min(pr.canvasW - 40, pr.x));
-        pr.y = Math.max(40, Math.min(pr.canvasH - 40, pr.y));
+      // Soft-clamp within screen margins so detonation always stays visible on screen!
+      const margin = 52;
+      if (pr.x < margin || pr.x > pr.canvasW - margin) {
+        pr.x = Math.max(margin, Math.min(pr.canvasW - margin, pr.x));
+        pr.vx *= 0.25;
+      }
+      if (pr.y < margin || pr.y > pr.canvasH - margin) {
+        pr.y = Math.max(margin, Math.min(pr.canvasH - margin, pr.y));
+        pr.vy *= 0.25;
+      }
+
+      if (pr.age >= pr.flyDuration) {
         this._detonateProjectile(pr);
         this.projectiles.splice(i, 1);
       }
@@ -743,15 +816,19 @@ export class HollowPurpleVFX {
 
   /**
    * Ultra-fast GPU lightning using 2-pass layered strokes (ZERO shadowBlur!).
+   * Dynamically scales jagged segments with bolt distance so long full-screen arcs stay crisp.
    */
   drawLightning(ctx, x1, y1, x2, y2, color = "#e0a6ff", width = 2.2, displace = 22) {
-    const segments = 5;
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const segments = Math.max(5, Math.min(12, Math.round(dist / 52)));
     const pts = [{ x: x1, y: y1 }];
     for (let i = 1; i < segments; i++) {
       const t = i / segments;
+      // Taper displacement near endpoints so bolt stays tightly anchored to both orbs
+      const envelope = Math.sin(t * Math.PI);
       pts.push({
-        x: x1 + (x2 - x1) * t + (Math.random() - 0.5) * displace,
-        y: y1 + (y2 - y1) * t + (Math.random() - 0.5) * displace,
+        x: x1 + (x2 - x1) * t + (Math.random() - 0.5) * displace * (0.45 + envelope * 0.9),
+        y: y1 + (y2 - y1) * t + (Math.random() - 0.5) * displace * (0.45 + envelope * 0.9),
       });
     }
     pts.push({ x: x2, y: y2 });
@@ -765,31 +842,66 @@ export class HollowPurpleVFX {
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.globalAlpha = 0.42;
+    ctx.globalAlpha = 0.48;
     ctx.strokeStyle = color;
     ctx.lineWidth = width * 3.2;
     ctx.stroke();
 
     // Crisp bright inner core stroke
-    ctx.globalAlpha = 0.95;
+    ctx.globalAlpha = 0.96;
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = width;
     ctx.stroke();
     ctx.restore();
   }
 
+  /**
+   * ALWAYS bridges Red and Blue with crackling lightning whenever BOTH are active,
+   * even across the entire screen! Escalates in thickness & bolt count as they get closer.
+   */
   drawMagneticLink(ctx, rx, ry, bx, by, closeness) {
-    if (closeness <= 0.05) return;
-    const maxBolts = this.isMobile ? 2 : 3;
-    const count = 1 + Math.floor(closeness * (maxBolts - 0.2));
+    const c = Math.max(0, Math.min(1, closeness));
+    const maxBolts = this.isMobile ? 3 : 4;
+    // Always draw at least 2 crackling bolts (1 violet bridge + 1 crimson/cyan harmonic) even at max distance!
+    const count = Math.min(maxBolts, 2 + Math.floor(c * 2));
+    const dist = Math.hypot(bx - rx, by - ry);
+    const disp = Math.min(54, 18 + dist * 0.08 + c * 16);
+
     for (let i = 0; i < count; i++) {
-      const col = i === 0 ? "#e29cff" : i === 1 ? "#ff4d79" : "#40d4ff";
-      this.drawLightning(ctx, rx, ry, bx, by, col, 1.4 + closeness * 2.0, 16 + closeness * 24);
+      const col = i === 0 ? "#d580ff" : i === 1 ? "#ff4d79" : i === 2 ? "#33d6ff" : "#ffffff";
+      const w = (i === 0 ? 1.8 : 1.3) + c * 1.8;
+      this.drawLightning(ctx, rx, ry, bx, by, col, w, disp);
     }
   }
 
   drawProjectiles(ctx) {
     for (const pr of this.projectiles) {
+      // Glowing tapered comet trail showing flying-away trajectory
+      if (pr.trail.length > 2) {
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        ctx.lineCap = "round";
+        const trailCol =
+          pr.type === "purple" ? "#c452ff" : pr.type === "red" ? "#ff2a55" : "#00c8ff";
+        for (let i = 1; i < pr.trail.length; i++) {
+          const p0 = pr.trail[i - 1];
+          const p1 = pr.trail[i];
+          const frac = i / pr.trail.length;
+          ctx.globalAlpha = frac * 0.55;
+          ctx.strokeStyle = trailCol;
+          ctx.lineWidth = Math.max(2, pr.radius * 1.15 * frac);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+
+          ctx.globalAlpha = frac * 0.75;
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = Math.max(1, pr.radius * 0.38 * frac);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
       this.drawOrb(ctx, pr.x, pr.y, pr.radius, pr.type, 1);
     }
   }
