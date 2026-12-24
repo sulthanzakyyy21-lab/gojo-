@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=13";
-import { HollowPurpleVFX } from "./vfx.js?v=13";
-import { GestureController } from "./gesture.js?v=13";
+import { CursedAudio } from "./audio.js?v=14";
+import { HollowPurpleVFX } from "./vfx.js?v=14";
+import { GestureController } from "./gesture.js?v=14";
 
 const viewport = document.getElementById("viewport");
 const video = document.getElementById("webcam");
@@ -112,13 +112,13 @@ function syncNumHands() {
 function updateModeLabels(mode) {
   if (mode === "auto") {
     drawerGuide.textContent =
-      "Auto: 1 Tangan (Kanan Telunjuk=Merah, Kiri Telunjuk=Biru) • 2 Tangan Pisah=Manual • Rapatkan=Gojo Seal!";
+      "Auto: Kanan Telunjuk=Merah, Kiri Telunjuk=Biru • Rapatkan=Ungu 🔒 • Buka 5 Jari=Lempar Semua!";
   } else if (mode === "one-hand") {
     drawerGuide.textContent =
-      "Tangan Kanan: Telunjuk=Merah, Tengah=Biru • Tangan Kiri: Telunjuk=Biru, Tengah=Merah • Rapatkan=Ungu";
+      "Tangan Kanan: Telunjuk=Merah, Tengah=Biru • Kiri: sebaliknya • Buka 5 Jari=Lempar Red/Blue/Purple!";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Rapatkan 2 Tangan di Tengah = Auto Gojo Seal (2 Bola Besar → Ungu → Meledak!) • Pisah Tangan = Manual";
+      "Rapatkan 2 Tangan=Auto Gojo Seal • Pisah=Manual (Red/Blue terkunci) • Buka 5 Jari=Lempar Ungu!";
   } else {
     drawerGuide.textContent =
       "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar Penuh Layar!";
@@ -204,7 +204,7 @@ async function initAI() {
     }, 12000);
 
     try {
-      worker = new Worker("./hand-worker.js?v=13");
+      worker = new Worker("./hand-worker.js?v=14");
       worker.onmessage = (e) => {
         const msg = e.data;
         if (!msg) return;
@@ -501,14 +501,14 @@ function updateHUD(state) {
     stateText.textContent = isTwoHandView
       ? "RED 赫 • Angkat Tangan 2 (Biru)"
       : isRear
-      ? "RED 赫 • Tunjuk ke Depan = Lempar Jauh"
-      : "RED 赫 • Arahkan ke Kamera = Lempar";
+      ? "RED 赫 • Buka 5 Jari = Lempar Jauh"
+      : "RED 赫 • Buka 5 Jari = Lempar";
   } else if (state === "BLUE") {
     stateText.textContent = isTwoHandView
       ? "BLUE 蒼 • Angkat Tangan 2 (Merah)"
       : isRear
-      ? "BLUE 蒼 • Tunjuk ke Depan = Lempar Jauh"
-      : "BLUE 蒼 • Arahkan ke Kamera = Lempar";
+      ? "BLUE 蒼 • Buka 5 Jari = Lempar Jauh"
+      : "BLUE 蒼 • Buka 5 Jari = Lempar";
   } else if (state === "DUAL") {
     stateText.textContent = "RED ⚡ BLUE • Dekatkan / Rapatkan!";
   } else if (state === "MERGING") {
@@ -516,8 +516,8 @@ function updateHUD(state) {
   } else if (state === "PURPLE") {
     stateText.textContent =
       isRear && !isTwoHandView
-        ? "PURPLE 茈 • Tunjuk Depan / Buka!"
-        : "PURPLE 茈 • Bidik / Buka 5 Jari!";
+        ? "PURPLE 茈 🔒 • Buka 5 Jari = Lempar Jauh!"
+        : "PURPLE 茈 🔒 • Buka 5 Jari = Lempar!";
   } else if (state === "FIRE") {
     stateText.textContent = "💥 MELUNCUR!";
   }

@@ -1,11 +1,12 @@
 /**
- * Precision Gesture Controller v13 for Gojo Satoru.
- * Major accuracy upgrades:
- *  - True 3D `worldLandmarks` joint-angle analysis (curl-proof across phone angles/orientations!)
- *  - Persistent handedness locking (eliminates Red <-> Blue flicker when tilting/pointing)
- *  - Temporal gesture debounce / hysteresis (0.065s confirmation stops 1-frame glitch blinks)
- *  - Seamless `auto` default mode (1-hand, 2-hand manual, and 2-hand Gojo Seal automatically!)
- *  - Hand-aware mapping: Right Hand (Index=Red, Middle=Blue) | Left Hand (Index=Blue, Middle=Red)
+ * Precision Gesture Controller v14 for Gojo Satoru.
+ * Key improvements:
+ *  - Universal STRICT 5-fingers-open (`isFiveFingersOpen`) throw trigger for RED, BLUE, and PURPLE
+ *    (eliminates camera-pointing self-occlusion misses on mobile!)
+ *  - Locked PURPLE state: closing fingers, clenching a fist (0 fingers), 1-4 fingers, or waving
+ *    left/right NEVER resets or launches Purple — resets ONLY if hand disappears for >= 3.0s!
+ *  - Floating mid-air orb offsets so RED, BLUE, and PURPLE hover cleanly above fingers/fist!
+ *  - True 3D `worldLandmarks` joint-angle analysis + handedness lock + temporal debounce + Auto mode
  */
 
 function dist2D(a, b) {
@@ -57,7 +58,7 @@ function parseHandedInfo(rawInfo) {
   };
 }
 
-function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayAimMode = false, handedInfo = null) {
+function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, handedInfo = null) {
   const { offsetX, offsetY, drawW, drawH } = viewRect;
   const pt = (i) => ({
     x: offsetX + (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * drawW,
@@ -82,7 +83,8 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayA
   const palm3D = hasWorld ? Math.max(0.04, dist3D(wLm[9], wLm[0])) : 0.08;
 
   /**
-   * True 3D curl-proof finger extension & camera-aim check (with 2D fallback).
+   * True 3D curl-proof finger extension check (with 2D fallback).
+   * Only genuinely straight, extended fingers count as extended.
    */
   const checkFinger = (mcpIdx, pipIdx, dipIdx, tipIdx) => {
     const mcp = lm[mcpIdx];
@@ -94,10 +96,6 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayA
     const dMcp = dist2D(wrist, mcp);
     const len2D = dist2D(mcp, tip);
     const straight2D = fingerStraightness2D(mcp, pip, tip);
-    const zToward = mcp.z - tip.z;
-    const wristZToward = wrist.z - tip.z;
-    const zAway = tip.z - mcp.z;
-    const wristZAway = tip.z - wrist.z;
 
     if (hasWorld) {
       const wMcp = wLm[mcpIdx];
@@ -113,90 +111,60 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayA
       const cosDip = dot3(v2, v3);
       const len3D = dist3D(wMcp, wTip);
       const lenRatio3D = len3D / palm3D;
-      const dir3 = normalize3(wTip.x - wMcp.x, wTip.y - wMcp.y, wTip.z - wMcp.z);
 
-      // Curled fingers in a fist have cosPip < 0.35 and lenRatio3D < 0.52 regardless of camera angle!
-      const straight3D = cosPip > 0.62 && cosDip > 0.52 && lenRatio3D > 0.68;
-      const aimEligible3D = cosPip > 0.55 && lenRatio3D > 0.62;
-
-      let pointingAim = false;
-      if (aimEligible3D) {
-        if (awayAimMode) {
-          // Rear camera 1-hand POV: finger points straight AWAY from lens
-          pointingAim =
-            dir3.z >= 0.48 ||
-            (len2D < handScale * 0.84 && zAway >= 0.028 && straight3D);
-        } else {
-          // Front camera: finger points straight AT lens (Gambar 2)
-          pointingAim =
-            -dir3.z >= 0.54 ||
-            (len2D < handScale * 0.85 && zToward >= 0.045);
-        }
-      }
-
-      const extended = straight3D || pointingAim;
-      const upright = extended && !pointingAim;
+      const extended = cosPip > 0.58 && cosDip > 0.48 && lenRatio3D > 0.65;
 
       return {
         extended,
-        upright,
-        pointingAtCamera: pointingAim,
         len2D,
         lenRatio3D,
         cosPip,
         cosDip,
-        dir3,
-        zForward: awayAimMode ? Math.max(dir3.z * 0.1, zAway) : Math.max(-dir3.z * 0.1, zToward),
-        straight: cosPip,
         tip,
         mcp,
       };
     }
 
     // Fallback: 2D joint straightness + distance ratios
-    const clearlyExtended =
+    const extended =
       dTip > dPip * 1.2 &&
       dTip > dMcp * 1.42 &&
       len2D > handScale * 0.56 &&
       straight2D > 0.5;
 
-    let pointingAim = false;
-    if (awayAimMode) {
-      const notCurled =
-        dTip > dMcp * 1.05 &&
-        tip.y < mcp.y + handScale * 0.14 &&
-        tip.y <= pip.y + handScale * 0.14;
-      pointingAim =
-        notCurled &&
-        len2D < handScale * 0.9 &&
-        (zAway >= 0.032 || wristZAway >= 0.055 || (zAway >= 0.012 && len2D < handScale * 0.64 && straight2D > 0.2));
-    } else {
-      pointingAim =
-        (zToward >= 0.048 || wristZToward >= 0.088) &&
-        dTip > dMcp * 1.02 &&
-        tip.y < mcp.y + handScale * 0.16 &&
-        len2D < handScale * 0.92;
-    }
-
     return {
-      extended: clearlyExtended || pointingAim,
-      upright: clearlyExtended && !pointingAim,
-      pointingAtCamera: pointingAim,
+      extended,
       len2D,
       lenRatio3D: len2D / handScale,
       cosPip: straight2D,
       cosDip: straight2D,
-      dir3: { x: 0, y: -1, z: 0 },
-      zForward: awayAimMode ? zAway : zToward,
-      straight: straight2D,
       tip,
       mcp,
     };
   };
 
-  const thumbExt = hasWorld
-    ? dist3D(wLm[4], wLm[17]) > dist3D(wLm[3], wLm[17]) * 1.16
-    : dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.18;
+  let thumbExt;
+  if (hasWorld) {
+    const t1 = normalize3(
+      wLm[3].x - wLm[2].x,
+      wLm[3].y - wLm[2].y,
+      wLm[3].z - wLm[2].z
+    );
+    const t2 = normalize3(
+      wLm[4].x - wLm[3].x,
+      wLm[4].y - wLm[3].y,
+      wLm[4].z - wLm[3].z
+    );
+    const thumbCos = dot3(t1, t2);
+    thumbExt =
+      dist3D(wLm[4], wLm[17]) > dist3D(wLm[3], wLm[17]) * 1.1 &&
+      dist3D(wLm[4], wLm[5]) > palm3D * 0.4 &&
+      thumbCos > 0.42;
+  } else {
+    thumbExt =
+      dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.12 &&
+      dist2D(lm[4], indexMcp) > handScale * 0.36;
+  }
 
   const index = checkFinger(5, 6, 7, 8);
   const middle = checkFinger(9, 10, 11, 12);
@@ -211,10 +179,10 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayA
     if (index.cosPip > 0.72 && middle.cosPip < 0.45) middleExt = false;
     if (middle.cosPip > 0.72 && index.cosPip < 0.45) indexExt = false;
   } else {
-    if (index.upright && middleExt && !middle.pointingAtCamera && middle.len2D < index.len2D * 0.62) {
+    if (index.extended && middleExt && middle.len2D < index.len2D * 0.62) {
       middleExt = false;
     }
-    if (middle.upright && indexExt && !index.pointingAtCamera && index.len2D < middle.len2D * 0.62) {
+    if (middle.extended && indexExt && index.len2D < middle.len2D * 0.62) {
       indexExt = false;
     }
   }
@@ -226,10 +194,18 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayA
     (ring.extended ? 1 : 0) +
     (pinky.extended ? 1 : 0);
 
+  const isFiveFingersOpen =
+    extendedCount === 5 && thumbExt && indexExt && middleExt && ring.extended && pinky.extended;
+
   const palmCenter = {
     x: (wrist.x + indexMcp.x + pinkyMcp.x) / 3,
     y: (wrist.y + indexMcp.y + pinkyMcp.y) / 3,
   };
+
+  let topY = lm[0].y;
+  for (let i = 1; i < lm.length; i++) {
+    if (lm[i].y < topY) topY = lm[i].y;
+  }
 
   return {
     landmarks: lm,
@@ -248,10 +224,12 @@ function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayA
     ringExt: ring.extended,
     pinkyExt: pinky.extended,
     extendedCount,
-    isOpenPalm: extendedCount >= 4 && indexExt && middleExt && ring.extended && pinky.extended,
+    isFiveFingersOpen,
+    isOpenPalm: isFiveFingersOpen,
     indexTip: lm[8],
     middleTip: lm[12],
     palmCenter,
+    topY,
   };
 }
 
@@ -264,9 +242,6 @@ function makeOrb(radius) {
     radius,
     hold: 0,
     charge: 0,
-    wasUp: false,
-    upLen: 0,
-    aimTimer: 0,
   };
 }
 
@@ -289,6 +264,11 @@ export class GestureController {
     // Temporal debounce / hysteresis for 1-hand poses (kills 1-frame flicker!)
     this.poseCandidate = "IDLE";
     this.poseHoldTime = 0;
+
+    // Strict 5-finger-open throw confirmation + armed single-orb transition buffer
+    this.fiveFingerTimer = 0;
+    this.armedSingleType = null;
+    this.armedSingleTimer = 0;
 
     // Persistent handedness tracks (prevents Red <-> Blue swapping during camera-aim tilt!)
     this.handTracks = [];
@@ -327,16 +307,17 @@ export class GestureController {
       orb.active = false;
       orb.hold = 0;
       orb.charge = 0;
-      orb.wasUp = false;
-      orb.upLen = 0;
-      orb.aimTimer = 0;
     }
     this.closeness = 0;
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
+    this.lostHandTimer = 0;
     this.poseCandidate = "IDLE";
     this.poseHoldTime = 0;
+    this.fiveFingerTimer = 0;
+    this.armedSingleType = null;
+    this.armedSingleTimer = 0;
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
     this.wasWideDual = false;
@@ -482,17 +463,18 @@ export class GestureController {
       orb.active = false;
       orb.hold = 0;
       orb.charge = 0;
-      orb.wasUp = false;
-      orb.upLen = 0;
-      orb.aimTimer = 0;
     }
     if (type === "red") this.red.alpha = 0;
     if (type === "blue") this.blue.alpha = 0;
     if (type === "purple") this.purple.alpha = 0;
 
     this.closeness = 0;
+    this.lostHandTimer = 0;
     this.poseCandidate = "IDLE";
     this.poseHoldTime = 0;
+    this.fiveFingerTimer = 0;
+    this.armedSingleType = null;
+    this.armedSingleTimer = 0;
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
     this.wasWideDual = false;
@@ -514,30 +496,6 @@ export class GestureController {
     }
   }
 
-  _updateCameraAimTrigger(orb, finger, handScale, dt, awayAimMode = false) {
-    if (finger.upright) {
-      orb.wasUp = true;
-      orb.upLen = orb.upLen ? lerp(orb.upLen, finger.len2D, 0.25) : finger.len2D;
-      orb.aimTimer = Math.max(0, orb.aimTimer - dt * 2.5);
-      return false;
-    }
-
-    const baselineLen = orb.upLen || handScale * 1.05;
-    const foreshortened = finger.len2D < baselineLen * (awayAimMode ? 0.76 : 0.78);
-    const zThresh = awayAimMode ? 0.042 : 0.062;
-    const aimedForward = finger.pointingAtCamera && (foreshortened || finger.zForward >= zThresh);
-
-    if (orb.wasUp && orb.hold >= 0.24 && aimedForward) {
-      orb.aimTimer += dt;
-      if (orb.aimTimer >= 0.13) {
-        return true;
-      }
-    } else {
-      orb.aimTimer = Math.max(0, orb.aimTimer - dt * 2);
-    }
-    return false;
-  }
-
   update(
     dt,
     rawHands,
@@ -550,9 +508,12 @@ export class GestureController {
     rawWorldHands = []
   ) {
     this.time += dt;
+    if (this.armedSingleTimer > 0) {
+      this.armedSingleTimer = Math.max(0, this.armedSingleTimer - dt);
+      if (this.armedSingleTimer === 0) this.armedSingleType = null;
+    }
+
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
-    // Rear camera POV away-pointing applies ONLY to 1-hand mode (or Auto mode while using 1 hand)
-    const awayAimMode = rearCam && (this.mode === "one-hand" || this.mode === "auto");
 
     let hands =
       this.mode === "demo"
@@ -563,7 +524,6 @@ export class GestureController {
               rawWorldHands && rawWorldHands[i],
               rect,
               mirrored,
-              awayAimMode,
               rawHandedness && rawHandedness[i]
             )
           );
@@ -598,6 +558,9 @@ export class GestureController {
       // Seamless AUTO mode!
       if (this.seal) {
         this._updateSealAuto(dt, hands, w, h);
+      } else if (this.state === "PURPLE" && !this.purpleFromTwoHand && hands.length <= 1) {
+        // Keep 1-hand locked Purple alive (with 3.0s lost-hand timeout!)
+        this._updateOneHand(dt, hands, rearCam);
       } else if (hands.length >= 2) {
         this.twoHandGrace = 0.25;
         this._updateTwoHand(dt, hands, w, h);
@@ -624,8 +587,12 @@ export class GestureController {
     const hand = hands[0];
     if (!hand) {
       this.lostHandTimer += dt;
-      if (this.lostHandTimer > 0.35) {
+      const resetTimeout = this.state === "PURPLE" ? 3.0 : 0.35;
+      if (this.lostHandTimer >= resetTimeout) {
         this.reset();
+      } else if (this.state === "PURPLE") {
+        // Hover Purple in place until hand returns or 3.0s elapses
+        this.purple.active = true;
       }
       return;
     }
@@ -636,33 +603,27 @@ export class GestureController {
     const spreadThreshold = hand.handScale * 0.56;
     const orbScale = Math.max(20, Math.min(44, hand.handScale * 0.24));
 
-    // 1. HOLLOW PURPLE active -> Buka 5 Jari ATAU arahkan 2 jari ke kamera (Gambar 2)!
+    // 1. LOCKED PURPLE: fist (0), 1-4 fingers, or waving NEVER resets or throws it!
+    //    Throws ONLY on strict 5 fingers open (or manual ⚡ / Space).
     if (this.state === "PURPLE") {
-      if (hand.extendedCount === 0) {
-        this.purple.active = false;
-        this.purple.charge = 0;
-        this.purple.hold = 0;
-        this.purple.wasUp = false;
-        this.purple.aimTimer = 0;
-        this.purpleFromTwoHand = false;
-        this.state = "IDLE";
-        this.poseCandidate = "IDLE";
-        this.poseHoldTime = 0;
-        return;
-      }
-
       this.purple.active = true;
       this.purple.hold += dt;
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.45);
-      const anchorX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
-      const anchorY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.45;
-      this._trackOrb(this.purple, anchorX, anchorY, dt);
       this.purple.radius = orbScale * (1.75 + this.purple.charge * 0.65);
 
-      const aimed =
-        this._updateCameraAimTrigger(this.purple, hand.index, hand.handScale, dt, awayAimMode) ||
-        (hand.index.pointingAtCamera && hand.middle.pointingAtCamera && this.purple.hold >= 0.35);
-      if ((hand.isOpenPalm || aimed) && this.purple.charge >= 0.3) {
+      const anchorX =
+        (hand.landmarks[5].x + hand.landmarks[9].x + hand.indexTip.x + hand.middleTip.x) * 0.25;
+      const floatGap = this.purple.radius * 1.35 + hand.handScale * 0.26;
+      const anchorY = hand.topY - floatGap;
+      this._trackOrb(this.purple, anchorX, anchorY, dt);
+
+      if (hand.isFiveFingersOpen) {
+        this.fiveFingerTimer += dt;
+      } else {
+        this.fiveFingerTimer = Math.max(0, this.fiveFingerTimer - dt * 2);
+      }
+
+      if (this.fiveFingerTimer >= 0.08 && this.purple.charge >= 0.25) {
         this._launchOrb("purple", this.purple.x, this.purple.y, awayAimMode);
       }
       return;
@@ -672,7 +633,8 @@ export class GestureController {
     if (this.state === "MERGING") {
       this.mergeTimer += dt;
       const midX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
-      const midY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.4;
+      const topFingerY = Math.min(hand.indexTip.y, hand.middleTip.y);
+      const midY = topFingerY - (orbScale * 1.95 + hand.handScale * 0.24);
       this._trackOrb(this.red, midX, midY, dt);
       this._trackOrb(this.blue, midX, midY, dt);
       this.closeness = 1;
@@ -686,14 +648,36 @@ export class GestureController {
         this.purple.alpha = 1;
         this.purple.hold = 0;
         this.purple.charge = 0.22;
-        this.purple.wasUp = true;
-        this.purple.upLen = hand.index.len2D || hand.handScale;
-        this.purple.aimTimer = 0;
+        this.fiveFingerTimer = 0;
+        this.armedSingleType = null;
+        this.armedSingleTimer = 0;
         this.purpleFromTwoHand = false;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
       return;
+    }
+
+    // 3. Universal strict 5-finger-open throw for armed single RED or BLUE
+    if (hand.isFiveFingersOpen && this.armedSingleType && this.armedSingleTimer > 0) {
+      this.fiveFingerTimer += dt;
+      this.armedSingleTimer = Math.max(this.armedSingleTimer, 0.2);
+
+      const isBlue = this.armedSingleType === "blue";
+      const orb = isBlue ? this.blue : this.red;
+      const other = isBlue ? this.red : this.blue;
+      orb.active = true;
+      other.active = false;
+      this.state = isBlue ? "BLUE" : "RED";
+      const floatGap = orb.radius * 1.65 + hand.handScale * 0.24;
+      this._trackOrb(orb, hand.palmCenter.x, hand.topY - floatGap, dt);
+
+      if (this.fiveFingerTimer >= 0.06) {
+        this._launchOrb(this.armedSingleType, orb.x, orb.y, awayAimMode);
+      }
+      return;
+    } else if (!hand.isFiveFingersOpen) {
+      this.fiveFingerTimer = 0;
     }
 
     // Determine raw candidate pose for debounce/hysteresis
@@ -730,22 +714,28 @@ export class GestureController {
       }
     }
 
-    // 3. DUAL pose (Index + Middle strictly extended, Ring & Pinky closed) -> RED + BLUE
+    // 4. DUAL pose (Index + Middle strictly extended, Ring & Pinky closed) -> RED + BLUE
     if (effectivePose === "DUAL") {
       const redTip = isLeftHand ? hand.middleTip : hand.indexTip;
       const blueTip = isLeftHand ? hand.indexTip : hand.middleTip;
+      const floatOffset = orbScale * 1.85 + hand.handScale * 0.22;
 
       this.red.active = true;
       this.blue.active = true;
       this.red.radius = orbScale;
       this.blue.radius = orbScale;
 
-      this._trackOrb(this.red, redTip.x, redTip.y - orbScale * 0.28, dt);
-      this._trackOrb(this.blue, blueTip.x, blueTip.y - orbScale * 0.28, dt);
+      this._trackOrb(this.red, redTip.x, redTip.y - floatOffset, dt);
+      this._trackOrb(this.blue, blueTip.x, blueTip.y - floatOffset, dt);
 
       const norm = 1 - (fingerGap - mergeThreshold) / Math.max(15, spreadThreshold * 1.4 - mergeThreshold);
       this.closeness = Math.max(0, Math.min(1, norm));
       this.dualTimer += dt;
+
+      if (this.dualTimer >= 0.22) {
+        this.armedSingleType = null;
+        this.armedSingleTimer = 0;
+      }
 
       if (isDualPose && fingerGap <= mergeThreshold && this.state === "DUAL" && this.dualTimer >= 0.28) {
         this.state = "MERGING";
@@ -757,7 +747,7 @@ export class GestureController {
       return;
     }
 
-    // 4. Single-finger RED or BLUE
+    // 5. Single-finger RED or BLUE (floating well above fingertip; throw via 5 fingers open!)
     if (effectivePose === "RED" || effectivePose === "BLUE") {
       this.dualTimer = 0;
       const isBlue = effectivePose === "BLUE";
@@ -765,39 +755,33 @@ export class GestureController {
       const orb = isBlue ? this.blue : this.red;
       const other = isBlue ? this.red : this.blue;
 
-      // Match active finger cleanly even while debouncing a brief glitch
       const useIndex = singleIndex || (!singleMiddle && (isLeftHand ? isBlue : !isBlue));
-      const activeFinger = useIndex ? hand.index : hand.middle;
       const activeTip = useIndex ? hand.indexTip : hand.middleTip;
 
       orb.active = true;
       other.active = false;
       other.hold = 0;
-      other.wasUp = false;
-      other.aimTimer = 0;
       this.purple.active = false;
       this.closeness = 0;
       orb.radius = orbScale * 1.05;
-      this._trackOrb(orb, activeTip.x, activeTip.y - orbScale * 0.28, dt);
+      const floatOffset = orb.radius * 1.85 + hand.handScale * 0.24;
+      this._trackOrb(orb, activeTip.x, activeTip.y - floatOffset, dt);
       orb.hold += dt;
       this.state = effectivePose;
 
-      if (this._updateCameraAimTrigger(orb, activeFinger, hand.handScale, dt, awayAimMode)) {
-        this._launchOrb(type, orb.x, orb.y, awayAimMode);
+      if (orb.hold >= 0.18) {
+        this.armedSingleType = type;
+        this.armedSingleTimer = 0.45;
       }
       return;
     }
 
-    // Closed fist or unrecognized pose -> clean IDLE
+    // Closed fist or unrecognized pose -> clean IDLE (only before Purple!)
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
     this.red.hold = 0;
     this.blue.hold = 0;
-    this.red.wasUp = false;
-    this.blue.wasUp = false;
-    this.red.aimTimer = 0;
-    this.blue.aimTimer = 0;
     this.closeness = 0;
     this.state = "IDLE";
   }
@@ -909,8 +893,12 @@ export class GestureController {
 
     if (hands.length === 0) {
       this.lostHandTimer += dt;
-      if (this.lostHandTimer > 0.35) {
+      const resetTimeout = this.state === "PURPLE" ? 3.0 : 0.35;
+      if (this.lostHandTimer >= resetTimeout) {
         this.reset();
+      } else if (this.state === "PURPLE") {
+        // Keep locked Purple hovering until hand returns or 3.0s elapses
+        this.purple.active = true;
       }
       return;
     }
@@ -923,7 +911,6 @@ export class GestureController {
     const avgScale = h2 ? (h1.handScale + h2.handScale) * 0.5 : h1.handScale;
     const orbScale = Math.max(22, Math.min(48, avgScale * 0.25));
     const getTip = (h) => (h.indexExt ? h.indexTip : h.middleExt ? h.middleTip : h.indexTip);
-    const getMainFinger = (h) => (h.indexExt ? h.index : h.middle);
 
     // 0. Detect Gojo Clasped 2-Hand Seal pose
     if (h1 && h2 && this.state !== "PURPLE" && this.state !== "MERGING" && !this.wasWideDual) {
@@ -957,24 +944,34 @@ export class GestureController {
       this.sealHoldTimer = 0;
     }
 
-    // 1. HOLLOW PURPLE -> ONLY Purple can be launched in Mode 2 Tangan (front-style full-screen!)
+    // 1. LOCKED PURPLE in 2-hand mode: throws ONLY on strict 5 fingers open (no camera aim!)
     if (this.state === "PURPLE") {
       this.purple.active = true;
       this.purple.hold += dt;
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.4);
+      this.purple.radius = orbScale * (1.85 + this.purple.charge * 0.72);
 
       const t1 = getTip(h1);
       const t2 = h2 ? getTip(h2) : null;
       const anchor = t2
-        ? { x: (t1.x + t2.x) * 0.5, y: (t1.y + t2.y) * 0.5 }
-        : { x: t1.x, y: t1.y - orbScale * 0.4 };
+        ? {
+            x: (t1.x + t2.x) * 0.5,
+            y: Math.min(h1.topY, h2.topY) - (this.purple.radius * 1.15 + avgScale * 0.22),
+          }
+        : {
+            x: (h1.landmarks[5].x + h1.landmarks[9].x + t1.x) / 3,
+            y: h1.topY - (this.purple.radius * 1.3 + avgScale * 0.24),
+          };
 
       this._trackOrb(this.purple, anchor.x, anchor.y, dt);
-      this.purple.radius = orbScale * (1.85 + this.purple.charge * 0.72);
 
-      const anyOpenPalm = hands.some((h) => h.isOpenPalm);
-      const aimed = this._updateCameraAimTrigger(this.purple, getMainFinger(h1), avgScale, dt, false);
-      if ((anyOpenPalm || aimed) && this.purple.charge >= 0.3) {
+      if (hands.some((h) => h.isFiveFingersOpen)) {
+        this.fiveFingerTimer += dt;
+      } else {
+        this.fiveFingerTimer = Math.max(0, this.fiveFingerTimer - dt * 2);
+      }
+
+      if (this.fiveFingerTimer >= 0.08 && this.purple.charge >= 0.25) {
         this._launchOrb("purple", this.purple.x, this.purple.y, false);
       }
       return;
@@ -985,7 +982,8 @@ export class GestureController {
       const t1 = getTip(h1);
       const t2 = h2 ? getTip(h2) : null;
       const midX = t2 ? (t1.x + t2.x) * 0.5 : t1.x;
-      const midY = t2 ? (t1.y + t2.y) * 0.5 : t1.y;
+      const topFingerY = t2 ? Math.min(t1.y, t2.y) : t1.y;
+      const midY = topFingerY - (orbScale * 1.85 + avgScale * 0.22);
       this._trackOrb(this.red, midX, midY, dt);
       this._trackOrb(this.blue, midX, midY, dt);
       this.closeness = 1;
@@ -999,9 +997,9 @@ export class GestureController {
         this.purple.alpha = 1;
         this.purple.hold = 0;
         this.purple.charge = 0.25;
-        this.purple.wasUp = true;
-        this.purple.upLen = getMainFinger(h1).len2D || avgScale;
-        this.purple.aimTimer = 0;
+        this.fiveFingerTimer = 0;
+        this.armedSingleType = null;
+        this.armedSingleTimer = 0;
         this.purpleFromTwoHand = true;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
@@ -1030,8 +1028,9 @@ export class GestureController {
 
       const t1 = getTip(h1);
       const t2 = getTip(h2);
-      this._trackOrb(this.red, t1.x, t1.y - orbScale * 0.28, dt);
-      this._trackOrb(this.blue, t2.x, t2.y - orbScale * 0.28, dt);
+      const floatOffset = orbScale * 1.85 + avgScale * 0.22;
+      this._trackOrb(this.red, t1.x, t1.y - floatOffset, dt);
+      this._trackOrb(this.blue, t2.x, t2.y - floatOffset, dt);
 
       const gap = dist2D(this.red, this.blue);
       const mergeThreshold = avgScale * 0.95;
@@ -1061,7 +1060,8 @@ export class GestureController {
       this.closeness = 0;
       orb.radius = orbScale * 1.05;
       const t1 = getTip(h1);
-      this._trackOrb(orb, t1.x, t1.y - orbScale * 0.28, dt);
+      const floatOffset = orbScale * 1.85 + avgScale * 0.22;
+      this._trackOrb(orb, t1.x, t1.y - floatOffset, dt);
       this.state = isBlueOnly ? "BLUE" : "RED";
       return;
     }
