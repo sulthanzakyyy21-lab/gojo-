@@ -37,12 +37,34 @@ body {
   overflow: hidden;
 }
 
+#viewport {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  will-change: transform;
+  background: radial-gradient(circle at center, #141226 0%, #05050a 100%);
+}
+
 #webcam {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}
+
+#webcam.mirrored {
+  transform: scaleX(-1);
+}
+
+#webcam.hidden-cam {
+  opacity: 0;
 }
 
 #stage {
@@ -52,6 +74,7 @@ body {
   width: 100%;
   height: 100%;
   display: block;
+  background: transparent;
 }
 
 /* Minimal TikTok-Style Top Bar */

@@ -4,15 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Gojo Satoru — Hollow Purple AR Filter</title>
-  <link rel="stylesheet" href="./style.css?v=10" />
+  <link rel="stylesheet" href="./style.css?v=11" />
 </head>
 <body>
   <div id="app">
-    <!-- Hidden video source for webcam -->
-    <video id="webcam" autoplay playsinline muted></video>
-
-    <!-- Main 60FPS VFX + Video Canvas -->
-    <canvas id="stage"></canvas>
+    <!-- Hardware-composited viewport (shakes smoothly via GPU CSS transform) -->
+    <div id="viewport">
+      <!-- Native GPU video layer (never redrawn via Canvas drawImage!) -->
+      <video id="webcam" class="hidden-cam mirrored" autoplay playsinline muted></video>
+      <!-- Transparent 60FPS VFX Canvas layer -->
+      <canvas id="stage"></canvas>
+    </div>
 
     <!-- Minimal TikTok-Style Top Bar -->
     <header class="hud-top">
@@ -52,6 +54,7 @@
         <div class="drawer-actions">
           <button id="btn-skeleton" class="chip-btn">🦴 Titik Jari</button>
           <span id="cam-badge" class="chip-info">📷 Depan</span>
+          <span id="ai-badge" class="chip-info">🧵 AI</span>
           <span id="fps-badge" class="chip-info fps">-- FPS</span>
         </div>
       </div>
@@ -113,6 +116,6 @@
     </footer>
   </div>
 
-  <script type="module" src="./app.js?v=10"></script>
+  <script type="module" src="./app.js?v=11"></script>
 </body>
 </html>

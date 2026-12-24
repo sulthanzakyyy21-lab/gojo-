@@ -1,10 +1,11 @@
-import { CursedAudio } from "./audio.js?v=10";
-import { HollowPurpleVFX } from "./vfx.js?v=10";
-import { GestureController } from "./gesture.js?v=10";
+import { CursedAudio } from "./audio.js?v=11";
+import { HollowPurpleVFX } from "./vfx.js?v=11";
+import { GestureController } from "./gesture.js?v=11";
 
+const viewport = document.getElementById("viewport");
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
-const ctx = canvas.getContext("2d", { alpha: false });
+const ctx = canvas.getContext("2d", { alpha: true });
 
 const startOverlay = document.getElementById("start-overlay");
 const loadingStatus = document.getElementById("loading-status");
@@ -18,6 +19,7 @@ const btnSound = document.getElementById("btn-sound");
 const btnFire = document.getElementById("btn-fire");
 const fpsBadge = document.getElementById("fps-badge");
 const camBadge = document.getElementById("cam-badge");
+const aiBadge = document.getElementById("ai-badge");
 const drawerGuide = document.getElementById("drawer-guide");
 const statePill = document.getElementById("state-pill");
 const stateText = document.getElementById("state-text");
@@ -34,14 +36,26 @@ const audio = new CursedAudio();
 const vfx = new HollowPurpleVFX(isMobile);
 const gesture = new GestureController();
 
-let handLandmarker = null;
+// Tiny reusable offscreen canvas to feed fast downscaled ~320px frames to MediaPipe AI
+const aiCanvas = document.createElement("canvas");
+aiCanvas.width = 320;
+aiCanvas.height = 240;
+const aiCtx = aiCanvas.getContext("2d", { alpha: false, desynchronized: true });
+
+// Background Web Worker state (keeps main render thread 100% locked at 60 FPS!)
+let worker = null;
+let workerReady = false;
+let workerBusy = false;
+let useFallbackMainThread = false;
+let fallbackLandmarker = null;
+let lastFallbackDetectTs = 0;
+
 let currentStream = null;
 let facingMode = "user"; // "user" (front) | "environment" (rear)
 let cameraReady = false;
 let switchingCam = false;
 let showSkeleton = false;
 let lastVideoTime = -1;
-let lastDetectTs = 0;
 let latestHands = [];
 let running = false;
 
@@ -68,7 +82,6 @@ vfx.onProjectileDetonate = (type) => {
 };
 
 function resizeCanvas() {
-  // Keep canvas fill light on both phones (1x) and laptops (max 1.25x) for locked 50-60 FPS
   const maxDpr = isMobile ? 1 : 1.25;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   canvasW = window.innerWidth;
@@ -79,6 +92,20 @@ function resizeCanvas() {
 }
 window.addEventListener("resize", resizeCanvas);
 resizeCanvas();
+
+function getDesiredNumHands() {
+  // Mode 1 Tangan only needs 1 hand -> ~2x faster AI inference!
+  return gesture.mode === "two-hand" ? 2 : 1;
+}
+
+function syncNumHands() {
+  const numHands = getDesiredNumHands();
+  if (worker && workerReady) {
+    worker.postMessage({ type: "setNumHands", numHands });
+  } else if (fallbackLandmarker && typeof fallbackLandmarker.setOptions === "function") {
+    fallbackLandmarker.setOptions({ numHands }).catch(() => {});
+  }
+}
 
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
@@ -99,11 +126,14 @@ function setModeUI(mode) {
     btn.classList.toggle("active", btn.dataset.mode === mode);
   });
   updateModeLabels(mode);
+  video.classList.toggle("hidden-cam", mode === "demo" || !cameraReady);
+  syncNumHands();
 }
 
-async function initMediaPipe() {
-  if (handLandmarker) return handLandmarker;
-  loadingStatus.textContent = "Memuat pelacakan tangan...";
+async function initMainThreadFallback() {
+  if (fallbackLandmarker) return;
+  useFallbackMainThread = true;
+  loadingStatus.textContent = "Memuat AI deteksi jari...";
 
   const visionPkg = await import(
     "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs"
@@ -116,28 +146,94 @@ async function initMediaPipe() {
 
   const modelUrl =
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+  const numHands = getDesiredNumHands();
 
   try {
-    handLandmarker = await HandLandmarker.createFromOptions(filesetResolver, {
+    fallbackLandmarker = await HandLandmarker.createFromOptions(filesetResolver, {
       baseOptions: { modelAssetPath: modelUrl, delegate: "GPU" },
       runningMode: "VIDEO",
-      numHands: 2,
-      minHandDetectionConfidence: 0.52,
-      minHandPresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
+      numHands,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.48,
+      minTrackingConfidence: 0.48,
     });
+    aiBadge.textContent = "⚡ Direct GPU";
   } catch {
-    handLandmarker = await HandLandmarker.createFromOptions(filesetResolver, {
+    fallbackLandmarker = await HandLandmarker.createFromOptions(filesetResolver, {
       baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
       runningMode: "VIDEO",
-      numHands: 2,
-      minHandDetectionConfidence: 0.52,
-      minHandPresenceConfidence: 0.5,
-      minTrackingConfidence: 0.5,
+      numHands,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.48,
+      minTrackingConfidence: 0.48,
     });
+    aiBadge.textContent = "⚡ Direct CPU";
   }
+}
 
-  return handLandmarker;
+async function initAI() {
+  if (workerReady || fallbackLandmarker) return;
+  loadingStatus.textContent = "Memuat pelacakan tangan (Background Thread)...";
+
+  // Try classic Web Worker first -> ZERO main thread blocking = 60 FPS locked!
+  const workerOk = await new Promise((resolve) => {
+    if (typeof Worker === "undefined" || typeof createImageBitmap === "undefined") {
+      resolve(false);
+      return;
+    }
+
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      resolve(ok);
+    };
+
+    const timeoutId = setTimeout(() => {
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+      finish(false);
+    }, 12000);
+
+    try {
+      worker = new Worker("./hand-worker.js?v=11");
+      worker.onmessage = (e) => {
+        const msg = e.data;
+        if (!msg) return;
+        if (msg.type === "ready") {
+          workerReady = true;
+          aiBadge.textContent = `🧵 Worker ${msg.delegate}`;
+          finish(true);
+        } else if (msg.type === "error") {
+          console.warn("Worker MediaPipe fallback:", msg.message);
+          worker.terminate();
+          worker = null;
+          finish(false);
+        } else if (msg.type === "result") {
+          latestHands = msg.landmarks || [];
+          workerBusy = false;
+        }
+      };
+      worker.onerror = (err) => {
+        console.warn("Worker error, using direct fallback:", err);
+        if (worker) {
+          worker.terminate();
+          worker = null;
+        }
+        finish(false);
+      };
+      worker.postMessage({ type: "init", numHands: getDesiredNumHands() });
+    } catch {
+      finish(false);
+    }
+  });
+
+  if (!workerOk) {
+    await initMainThreadFallback();
+  }
 }
 
 function stopCurrentStream() {
@@ -148,15 +244,26 @@ function stopCurrentStream() {
     currentStream = null;
   }
   video.srcObject = null;
+  video.classList.add("hidden-cam");
   cameraReady = false;
   latestHands = [];
   lastVideoTime = -1;
 }
 
+function syncAICanvasAspect() {
+  if (!video.videoWidth || !video.videoHeight) return;
+  const targetW = 320;
+  const targetH = Math.max(180, Math.round(targetW * (video.videoHeight / video.videoWidth)));
+  if (aiCanvas.width !== targetW || aiCanvas.height !== targetH) {
+    aiCanvas.width = targetW;
+    aiCanvas.height = targetH;
+  }
+}
+
 async function openCameraStream(targetFacing) {
   stopCurrentStream();
 
-  // Balanced 640x480 camera feed dramatically boosts MediaPipe FPS on both phones and laptops
+  // Crisp native GPU video while AI only processes tiny 320px frames in background!
   const baseVideo = {
     width: { ideal: 640 },
     height: { ideal: 480 },
@@ -165,7 +272,6 @@ async function openCameraStream(targetFacing) {
 
   let stream;
   try {
-    // Use exact facingMode first so iOS reliably switches between front & rear lenses
     stream = await navigator.mediaDevices.getUserMedia({
       video: { ...baseVideo, facingMode: { exact: targetFacing } },
       audio: false,
@@ -190,6 +296,7 @@ async function openCameraStream(targetFacing) {
   video.setAttribute("playsinline", "");
   video.srcObject = stream;
   await video.play();
+  syncAICanvasAspect();
 
   const trackSettings = stream.getVideoTracks()[0]?.getSettings?.();
   if (trackSettings && trackSettings.facingMode) {
@@ -198,6 +305,8 @@ async function openCameraStream(targetFacing) {
     facingMode = targetFacing;
   }
 
+  video.classList.toggle("mirrored", facingMode === "user");
+  video.classList.toggle("hidden-cam", gesture.mode === "demo");
   camBadge.textContent = facingMode === "environment" ? "📷 Belakang" : "📷 Depan";
   cameraReady = true;
 }
@@ -208,7 +317,7 @@ async function startCamera(targetFacing = facingMode) {
   try {
     loadingStatus.textContent = "Membuka kamera...";
     await openCameraStream(targetFacing);
-    await initMediaPipe();
+    await initAI();
     loadingStatus.textContent = "Siap!";
     startOverlay.classList.add("hidden");
     if (!running) startLoop();
@@ -233,7 +342,7 @@ async function flipCamera() {
       setModeUI("one-hand");
     }
     await openCameraStream(nextFacing);
-    await initMediaPipe();
+    await initAI();
     gesture.reset();
     lastHudState = "";
     startOverlay.classList.add("hidden");
@@ -271,41 +380,42 @@ function getVideoCoverRect() {
   return { offsetX, offsetY, drawW, drawH };
 }
 
-function drawVideoCover(rect, mirrored) {
-  if (!cameraReady || video.readyState < 2) {
-    const grad = ctx.createRadialGradient(
-      canvasW * 0.5,
-      canvasH * 0.5,
-      40,
-      canvasW * 0.5,
-      canvasH * 0.5,
-      Math.max(canvasW, canvasH) * 0.8
-    );
-    grad.addColorStop(0, "#141226");
-    grad.addColorStop(1, "#05050a");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, canvasW, canvasH);
+function dispatchHandDetection(now) {
+  if (gesture.mode === "demo" || !cameraReady || video.readyState < 2) return;
+  if (video.currentTime === lastVideoTime) return;
+
+  // Path A: Background Web Worker (non-blocking — 60 FPS main thread!)
+  if (worker && workerReady) {
+    if (workerBusy) return;
+    lastVideoTime = video.currentTime;
+    workerBusy = true;
+    syncAICanvasAspect();
+    aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+
+    createImageBitmap(aiCanvas)
+      .then((bitmap) => {
+        if (!worker || !workerReady) {
+          bitmap.close();
+          workerBusy = false;
+          return;
+        }
+        worker.postMessage({ type: "detect", bitmap, timestamp: now }, [bitmap]);
+      })
+      .catch(() => {
+        workerBusy = false;
+      });
     return;
   }
 
-  const { offsetX, offsetY, drawW, drawH } = rect;
-  ctx.save();
-  if (mirrored) {
-    ctx.translate(canvasW, 0);
-    ctx.scale(-1, 1);
+  // Path B: Main-thread fallback (still uses tiny 320px canvas + throttled cadence)
+  if (useFallbackMainThread && fallbackLandmarker && now - lastFallbackDetectTs >= 50) {
+    lastVideoTime = video.currentTime;
+    lastFallbackDetectTs = now;
+    syncAICanvasAspect();
+    aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
+    const result = fallbackLandmarker.detectForVideo(aiCanvas, now);
+    latestHands = result.landmarks || [];
   }
-  ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
-
-  // Hardware-accelerated chromatic RGB split ghosting (desktop only to keep mobile 60FPS)
-  if (!isMobile && vfx.rgbSplit > 0.02) {
-    const shift = vfx.rgbSplit * 16;
-    ctx.globalCompositeOperation = "screen";
-    ctx.globalAlpha = 0.24 * vfx.rgbSplit;
-    ctx.drawImage(video, offsetX - shift, offsetY, drawW, drawH);
-    ctx.drawImage(video, offsetX + shift, offsetY - shift * 0.25, drawW, drawH);
-  }
-
-  ctx.restore();
 }
 
 const HAND_CONNECTIONS = [
@@ -381,14 +491,16 @@ function updateHUD(state) {
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
-    stateText.textContent = isRear && gesture.mode === "one-hand"
-      ? "PURPLE 茈 • Tunjuk Depan / Buka!"
-      : "PURPLE 茈 • Bidik / Buka 5 Jari!";
+    stateText.textContent =
+      isRear && gesture.mode === "one-hand"
+        ? "PURPLE 茈 • Tunjuk Depan / Buka!"
+        : "PURPLE 茈 • Bidik / Buka 5 Jari!";
   } else if (state === "FIRE") {
     stateText.textContent = "💥 MELUNCUR!";
   }
 }
 
+let wasShaking = false;
 function startLoop() {
   running = true;
   let lastTs = performance.now();
@@ -410,25 +522,11 @@ function startLoop() {
       fpsTimer = now;
     }
 
+    // Dispatch non-blocking background AI detection (zero main-thread stall!)
+    dispatchHandDetection(now);
+
     const mirrored = facingMode === "user";
     const rearCam = facingMode === "environment";
-
-    // Run MediaPipe inference at ~30Hz on both mobile & laptop so 60FPS Canvas rendering stays buttery smooth!
-    const detectInterval = 32;
-    if (
-      gesture.mode !== "demo" &&
-      cameraReady &&
-      handLandmarker &&
-      video.readyState >= 2 &&
-      video.currentTime !== lastVideoTime &&
-      now - lastDetectTs >= detectInterval
-    ) {
-      lastVideoTime = video.currentTime;
-      lastDetectTs = now;
-      const result = handLandmarker.detectForVideo(video, now);
-      latestHands = result.landmarks || [];
-    }
-
     const videoRect = getVideoCoverRect();
 
     // Update gesture state machine
@@ -459,7 +557,6 @@ function startLoop() {
       );
     }
 
-    // Update ambient audio levels
     audio.updateAmbient(gesture.red.alpha, gesture.blue.alpha, gesture.purple.alpha);
 
     const handAnchor = analyzedHands.length
@@ -468,7 +565,6 @@ function startLoop() {
       ? { x: gesture.demo.x, y: gesture.demo.y }
       : null;
 
-    // Update VFX simulation
     const targetVignette =
       state === "PURPLE" || state === "MERGING"
         ? 0.9
@@ -479,12 +575,19 @@ function startLoop() {
         : 0;
     vfx.update(dt, targetVignette, handAnchor);
 
-    // Render pass
+    // Hardware-accelerated GPU screen shake on BOTH native <video> & VFX <canvas>!
     const shake = vfx.getShakeOffset();
-    ctx.save();
-    ctx.translate(shake.x, shake.y);
+    if (shake.x !== 0 || shake.y !== 0) {
+      viewport.style.transform = `translate3d(${shake.x.toFixed(1)}px, ${shake.y.toFixed(1)}px, 0) scale(1.03)`;
+      wasShaking = true;
+    } else if (wasShaking) {
+      viewport.style.transform = "";
+      wasShaking = false;
+    }
 
-    drawVideoCover(videoRect, mirrored);
+    // Clear transparent VFX layer (native <video> renders underneath at full hardware FPS!)
+    ctx.clearRect(0, 0, canvasW, canvasH);
+
     vfx.drawCinematicVignette(ctx, canvasW, canvasH);
     vfx.drawAfterEffects(ctx, canvasW, canvasH, handAnchor);
     drawHandSkeleton(analyzedHands);
@@ -501,7 +604,6 @@ function startLoop() {
       );
     }
 
-    // Draw energy orbs
     if (gesture.red.alpha > 0.01) {
       vfx.drawOrb(ctx, gesture.red.x, gesture.red.y, gesture.red.radius, "red", gesture.red.alpha);
     }
@@ -519,13 +621,8 @@ function startLoop() {
       );
     }
 
-    // Thrown Red / Blue projectiles + Particles, shockwaves & Hollow Purple Blast
     vfx.drawProjectiles(ctx);
     vfx.drawParticlesAndShockwaves(ctx);
-
-    ctx.restore();
-
-    // Screen-space flash + Kanji overlay
     vfx.drawOverlayEffects(ctx, canvasW, canvasH);
   }
 
@@ -543,7 +640,6 @@ btnMenu.addEventListener("click", (e) => {
   btnMenu.classList.toggle("active", !isHidden);
 });
 
-// Close settings drawer when tapping anywhere outside
 document.addEventListener("click", (e) => {
   if (!settingsDrawer.classList.contains("hidden")) {
     if (!settingsDrawer.contains(e.target) && !btnMenu.contains(e.target)) {
@@ -590,7 +686,6 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Pointer interactions for Demo Mode
 canvas.addEventListener("pointermove", (e) => {
   gesture.demo.x = e.clientX;
   gesture.demo.y = e.clientY;
