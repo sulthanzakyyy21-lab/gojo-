@@ -123,6 +123,44 @@ export class CursedAudio {
     oscHi.stop(now + 0.75);
   }
 
+  playThrow(type) {
+    if (!this.ctx || !this.enabled) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const isRed = type === "red";
+
+    // Main energy launch + impact tone
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = isRed ? "sawtooth" : "triangle";
+
+    if (isRed) {
+      // RED: sharp outward repulsion boom
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.45);
+    } else {
+      // BLUE: rising gravity vortex suction -> crisp implosion drop
+      osc.frequency.setValueAtTime(180, now);
+      osc.frequency.exponentialRampToValueAtTime(620, now + 0.22);
+      osc.frequency.exponentialRampToValueAtTime(90, now + 0.5);
+    }
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(isRed ? 1200 : 1800, now);
+    filter.frequency.exponentialRampToValueAtTime(260, now + 0.5);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.5, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.58);
+  }
+
   playFire() {
     if (!this.ctx || !this.enabled) return;
     const ctx = this.ctx;

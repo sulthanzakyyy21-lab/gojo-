@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=3";
-import { HollowPurpleVFX } from "./vfx.js?v=3";
-import { GestureController } from "./gesture.js?v=3";
+import { CursedAudio } from "./audio.js?v=4";
+import { HollowPurpleVFX } from "./vfx.js?v=4";
+import { GestureController } from "./gesture.js?v=4";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -31,7 +31,7 @@ const trackFire = document.getElementById("track-fire");
 const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 const audio = new CursedAudio();
-const vfx = new HollowPurpleVFX();
+const vfx = new HollowPurpleVFX(isMobile);
 const gesture = new GestureController();
 
 let handLandmarker = null;
@@ -41,6 +41,7 @@ let cameraReady = false;
 let switchingCam = false;
 let showSkeleton = false;
 let lastVideoTime = -1;
+let lastDetectTs = 0;
 let latestHands = [];
 let running = false;
 
@@ -53,14 +54,19 @@ gesture.onMerge = (x, y) => {
   audio.playMerge();
 };
 
+gesture.onThrow = (type, x, y, vx, vy) => {
+  vfx.triggerThrow(type, x, y, vx, vy, canvasW, canvasH);
+  audio.playThrow(type);
+};
+
 gesture.onFire = (x, y) => {
   vfx.triggerFire(x, y, canvasW, canvasH);
   audio.playFire();
 };
 
 function resizeCanvas() {
-  // Slightly lower DPR cap on phones for smooth 45-60 FPS
-  const maxDpr = isMobile ? 1.35 : 2;
+  // On mobile, dpr=1 cuts GPU pixel fill work by 4x over a 640x480 camera for locked 50-60 FPS
+  const maxDpr = isMobile ? 1 : 2;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   canvasW = window.innerWidth;
   canvasH = window.innerHeight;
@@ -74,13 +80,13 @@ resizeCanvas();
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
     drawerGuide.textContent =
-      "Telunjuk = Merah • Tengah = Biru • Rapatkan = Ungu • Buka 5 Jari = Tembak";
+      "Telunjuk=Merah • Tengah=Biru • Buka 5 Jari / Ayun Cepat=Lempar Merah/Biru • Rapatkan=Ungu";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Telunjuk Tangan 1 = Merah • Tangan 2 = Biru • Dekatkan = Ungu • Buka Telapak = Tembak";
+      "Tangan 1=Merah • Tangan 2=Biru • Ayun/Buka Tangan=Lempar • Dekatkan=Ungu";
   } else {
     drawerGuide.textContent =
-      "Gerakkan/Sentuh layar = Merah • Tap = Biru • Tap/Tahan = Ungu • Tap = Tembak";
+      "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar/Tembak!";
   }
 }
 
@@ -285,8 +291,8 @@ function drawVideoCover(rect, mirrored) {
   }
   ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
 
-  // Hardware-accelerated chromatic RGB split ghosting right after Hollow Purple blast
-  if (vfx.rgbSplit > 0.02) {
+  // Hardware-accelerated chromatic RGB split ghosting (desktop only to keep mobile 60FPS)
+  if (!isMobile && vfx.rgbSplit > 0.02) {
     const shift = vfx.rgbSplit * 16;
     ctx.globalCompositeOperation = "screen";
     ctx.globalAlpha = 0.24 * vfx.rgbSplit;
@@ -348,9 +354,9 @@ function updateHUD(state) {
         ? "Sentuh Layar"
         : "Angkat Telunjuk / Tengah";
   } else if (state === "RED") {
-    stateText.textContent = "RED 赫 • +Jari Tengah";
+    stateText.textContent = "RED 赫 • Ayun/Buka=Lempar";
   } else if (state === "BLUE") {
-    stateText.textContent = "BLUE 蒼 • +Telunjuk";
+    stateText.textContent = "BLUE 蒼 • Ayun/Buka=Lempar";
   } else if (state === "DUAL") {
     stateText.textContent = "RED + BLUE • Rapatkan!";
   } else if (state === "MERGING") {
@@ -358,7 +364,7 @@ function updateHUD(state) {
   } else if (state === "PURPLE") {
     stateText.textContent = "PURPLE 茈 • Buka 5 Jari!";
   } else if (state === "FIRE") {
-    stateText.textContent = "💥 KYOSHIKI: MURASAKI";
+    stateText.textContent = "💥 TEMBAK!";
   }
 }
 
@@ -385,15 +391,18 @@ function startLoop() {
 
     const mirrored = facingMode === "user";
 
-    // Run MediaPipe inference when a new video frame is available
+    // Run MediaPipe inference (throttled ~22Hz on mobile so 60FPS render loop never stalls!)
+    const detectInterval = isMobile ? 45 : 0;
     if (
       gesture.mode !== "demo" &&
       cameraReady &&
       handLandmarker &&
       video.readyState >= 2 &&
-      video.currentTime !== lastVideoTime
+      video.currentTime !== lastVideoTime &&
+      now - lastDetectTs >= detectInterval
     ) {
       lastVideoTime = video.currentTime;
+      lastDetectTs = now;
       const result = handLandmarker.detectForVideo(video, now);
       latestHands = result.landmarks || [];
     }
@@ -480,7 +489,8 @@ function startLoop() {
       );
     }
 
-    // Particles, shockwaves & Hollow Purple Blast
+    // Thrown Red / Blue projectiles + Particles, shockwaves & Hollow Purple Blast
+    vfx.drawProjectiles(ctx);
     vfx.drawParticlesAndShockwaves(ctx);
 
     ctx.restore();
