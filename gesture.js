@@ -281,6 +281,7 @@ export class GestureController {
     // Auto mode hand-count transition grace + origin tracking for Purple throws
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
+    this.purpleMinRadius = 0;
 
     // Gojo 2-Hand Clasped Seal auto-sequence state & anti-spam guards
     this.wasWideDual = false;
@@ -328,6 +329,7 @@ export class GestureController {
     this.armedSingleTimer = 0;
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
+    this.purpleMinRadius = 0;
     this.wasWideDual = false;
     this.wideDualHoldTimer = 0;
     this.recentTwoHandsTimer = 0;
@@ -496,6 +498,7 @@ export class GestureController {
     this.armedSingleTimer = 0;
     this.twoHandGrace = 0;
     this.purpleFromTwoHand = false;
+    this.purpleMinRadius = 0;
     this.wasWideDual = false;
     this.wideDualHoldTimer = 0;
     this.sealHoldTimer = 0;
@@ -640,27 +643,31 @@ export class GestureController {
     const orbScale = Math.max(20, Math.min(44, hand.handScale * 0.24));
 
     // 1. LOCKED PURPLE: fist (0), 1-4 fingers, or waving NEVER resets or throws it!
-    //    Throws ONLY on strict 5 fingers open (or manual ⚡ / Space).
+    //    Follows 1 hand smoothly (including after Gojo Seal) and throws ONLY on strict 5 fingers open.
     if (this.state === "PURPLE") {
       this.purple.active = true;
       this.purple.hold += dt;
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.45);
-      this.purple.radius = orbScale * (1.75 + this.purple.charge * 0.65);
+      this.purple.radius = Math.max(
+        this.purpleMinRadius,
+        orbScale * (1.75 + this.purple.charge * 0.65)
+      );
 
       const anchorX =
         (hand.landmarks[5].x + hand.landmarks[9].x + hand.indexTip.x + hand.middleTip.x) * 0.25;
-      const floatGap = this.purple.radius * 1.35 + hand.handScale * 0.26;
-      const anchorY = hand.topY - floatGap;
+      const floatGap = this.purple.radius * 1.25 + hand.handScale * 0.26;
+      const anchorY = Math.max(this.purple.radius * 0.85 + 44, hand.topY - floatGap);
       this._trackOrb(this.purple, anchorX, anchorY, dt);
 
-      if (hand.isFiveFingersOpen) {
+      if (this.purple.hold >= 0.28 && hand.isFiveFingersOpen) {
         this.fiveFingerTimer += dt;
       } else {
         this.fiveFingerTimer = Math.max(0, this.fiveFingerTimer - dt * 2);
       }
 
       if (this.fiveFingerTimer >= 0.055 && this.purple.charge >= 0.25) {
-        this._launchOrb("purple", this.purple.x, this.purple.y, awayAimMode);
+        const shouldRecede = awayAimMode && !this.purpleFromTwoHand;
+        this._launchOrb("purple", this.purple.x, this.purple.y, shouldRecede);
       }
       return;
     }
@@ -863,7 +870,6 @@ export class GestureController {
 
     const summonDur = 0.95;
     const convergeDur = 1.25;
-    const purpleChargeDur = 0.85;
     const edgeMargin = s.orbR * 0.65;
     const leftX = Math.max(edgeMargin, s.cx - s.startSep);
     const rightX = Math.min(w - edgeMargin, s.cx + s.startSep);
@@ -920,30 +926,19 @@ export class GestureController {
         this.purple.x = s.cx;
         this.purple.y = s.cy;
         this.purple.alpha = 1;
-        this.purple.radius = s.orbR * 1.35;
-        this.purple.charge = 0.25;
+        this.purpleMinRadius = Math.max(52, s.orbR * 1.15);
+        this.purple.radius = this.purpleMinRadius;
+        this.purple.hold = 0;
+        this.purple.charge = 0.35;
+        this.fiveFingerTimer = 0;
+        this.armedSingleType = null;
+        this.armedSingleTimer = 0;
         this.purpleFromTwoHand = true;
-        s.phase = "purple";
-        s.age = 0;
+        this.seal = null; // Hand control over to live 1- or 2-hand steering (wait for 5 fingers open!)
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(s.cx, s.cy);
       }
       return;
-    }
-
-    // Phase 3: Giant Hollow Purple charges at clasped hands, then fires full-screen blast!
-    if (s.phase === "purple") {
-      const p = Math.min(1, s.age / purpleChargeDur);
-      this.purple.active = true;
-      this.purple.x = s.cx;
-      this.purple.y = s.cy;
-      this.purple.charge = 0.25 + p * 0.75;
-      this.purple.radius = s.orbR * (1.35 + p * 0.45);
-      this.state = "PURPLE";
-
-      if (s.age >= purpleChargeDur) {
-        this._launchOrb("purple", s.cx, s.cy, false);
-      }
     }
   }
 
@@ -1034,34 +1029,42 @@ export class GestureController {
       this.sealHoldTimer = 0;
     }
 
-    // 1. LOCKED PURPLE in 2-hand mode: throws ONLY on strict 5 fingers open (no camera aim!)
+    // 1. LOCKED PURPLE in 2-hand mode: seamlessly steers with 2 hands or 1 hand, throws ONLY on strict 5 fingers open!
     if (this.state === "PURPLE") {
       this.purple.active = true;
       this.purple.hold += dt;
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.4);
-      this.purple.radius = orbScale * (1.85 + this.purple.charge * 0.72);
+      this.purple.radius = Math.max(
+        this.purpleMinRadius,
+        orbScale * (1.85 + this.purple.charge * 0.72)
+      );
 
-      const t1 = getTip(h1);
-      const t2 = h2 ? getTip(h2) : null;
-      const anchor = t2
-        ? {
-            x: (t1.x + t2.x) * 0.5,
-            y: Math.min(h1.topY, h2.topY) - (this.purple.radius * 1.15 + avgScale * 0.22),
-          }
-        : {
-            x: (h1.landmarks[5].x + h1.landmarks[9].x + t1.x) / 3,
-            y: h1.topY - (this.purple.radius * 1.3 + avgScale * 0.24),
-          };
+      let anchorX;
+      let anchorY;
+      if (h2) {
+        anchorX = (h1.palmCenter.x + h2.palmCenter.x) * 0.5;
+        anchorY = Math.max(
+          this.purple.radius * 0.85 + 44,
+          Math.min(h1.topY, h2.topY) - (this.purple.radius * 1.15 + avgScale * 0.22)
+        );
+      } else {
+        anchorX =
+          (h1.landmarks[5].x + h1.landmarks[9].x + h1.indexTip.x + h1.middleTip.x) * 0.25;
+        anchorY = Math.max(
+          this.purple.radius * 0.85 + 44,
+          h1.topY - (this.purple.radius * 1.25 + h1.handScale * 0.26)
+        );
+      }
 
-      this._trackOrb(this.purple, anchor.x, anchor.y, dt);
+      this._trackOrb(this.purple, anchorX, anchorY, dt);
 
-      if (hands.some((h) => h.isFiveFingersOpen)) {
+      if (this.purple.hold >= 0.28 && hands.some((h) => h.isFiveFingersOpen)) {
         this.fiveFingerTimer += dt;
       } else {
         this.fiveFingerTimer = Math.max(0, this.fiveFingerTimer - dt * 2);
       }
 
-      if (this.fiveFingerTimer >= 0.08 && this.purple.charge >= 0.25) {
+      if (this.fiveFingerTimer >= 0.055 && this.purple.charge >= 0.25) {
         this._launchOrb("purple", this.purple.x, this.purple.y, false);
       }
       return;

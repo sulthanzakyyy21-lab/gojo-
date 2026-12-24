@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=16";
-import { HollowPurpleVFX } from "./vfx.js?v=16";
-import { GestureController } from "./gesture.js?v=16";
+import { CursedAudio } from "./audio.js?v=17";
+import { HollowPurpleVFX } from "./vfx.js?v=17";
+import { GestureController } from "./gesture.js?v=17";
 
 const viewport = document.getElementById("viewport");
 const video = document.getElementById("webcam");
@@ -118,7 +118,7 @@ function updateModeLabels(mode) {
       "Tangan Kanan: Telunjuk=Merah, Tengah=Biru • Kiri: sebaliknya • Buka 5 Jari=Lempar Red/Blue/Purple!";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Rapatkan 2 Tangan=Auto Gojo Seal • Pisah=Manual (Red/Blue terkunci) • Buka 5 Jari=Lempar Ungu!";
+      "Rapatkan 2 Tangan=Gojo Seal (2 Bola Besar → Ungu 🔒) • Bebas Arahkan 1/2 Tangan • Buka 5 Jari=Lempar!";
   } else {
     drawerGuide.textContent =
       "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar Penuh Layar!";
@@ -204,7 +204,7 @@ async function initAI() {
     }, 12000);
 
     try {
-      worker = new Worker("./hand-worker.js?v=16");
+      worker = new Worker("./hand-worker.js?v=17");
       worker.onmessage = (e) => {
         const msg = e.data;
         if (!msg) return;
