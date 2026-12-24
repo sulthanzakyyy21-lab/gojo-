@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=6";
-import { HollowPurpleVFX } from "./vfx.js?v=6";
-import { GestureController } from "./gesture.js?v=6";
+import { CursedAudio } from "./audio.js?v=7";
+import { HollowPurpleVFX } from "./vfx.js?v=7";
+import { GestureController } from "./gesture.js?v=7";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -83,13 +83,13 @@ resizeCanvas();
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
     drawerGuide.textContent =
-      "Telunjuk=Merah • Tengah=Biru • Dorong/Ayun ke Depan atau Buka 5 Jari=Lempar • Rapatkan=Ungu";
+      "Telunjuk=Merah • Tengah=Biru • Dorong ke Depan=Lempar Merah/Biru/Ungu • Rapatkan=Ungu";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Tangan 1=Merah • Tangan 2=Biru • Dorong ke Depan/Buka=Lempar • Dekatkan=Ungu";
+      "Tangan 1=Merah • Tangan 2=Biru (Terkunci) • Dekatkan=Ungu • Dorong Depan=Tembak Ungu!";
   } else {
     drawerGuide.textContent =
-      "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar/Tembak!";
+      "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar Penuh Layar!";
   }
 }
 
@@ -357,11 +357,13 @@ function updateHUD(state) {
         ? "Sentuh Layar"
         : "Angkat Telunjuk / Tengah";
   } else if (state === "RED") {
-    stateText.textContent = "RED 赫 • Dorong Depan = Lempar";
+    stateText.textContent =
+      gesture.mode === "two-hand" ? "RED 赫 • Angkat Tangan 2 (Biru)" : "RED 赫 • Dorong Depan = Lempar";
   } else if (state === "BLUE") {
-    stateText.textContent = "BLUE 蒼 • Dorong Depan = Lempar";
+    stateText.textContent =
+      gesture.mode === "two-hand" ? "BLUE 蒼 • Angkat Tangan 2 (Merah)" : "BLUE 蒼 • Dorong Depan = Lempar";
   } else if (state === "DUAL") {
-    stateText.textContent = "RED ⚡ BLUE • Rapatkan!";
+    stateText.textContent = "RED ⚡ BLUE • Dekatkan / Rapatkan!";
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {

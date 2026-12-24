@@ -144,31 +144,33 @@ export class GestureController {
   }
 
   manualFire(w, h) {
+    // In 2-hand mode, ONLY Hollow Purple can be launched (Red & Blue stay locked!)
+    if (this.mode === "two-hand") {
+      if (this.state === "PURPLE" && this.purple.alpha > 0.15) {
+        this._launchOrb("purple", this.purple.x, this.purple.y);
+      } else if (this.state === "IDLE") {
+        this._launchOrb("purple", w * 0.5, h * 0.5);
+      }
+      return;
+    }
+
     if (this.state === "RED" && this.red.alpha > 0.15) {
-      this._launchOrb("red", this.red.x, this.red.y, this.red.vx, this.red.vy);
+      this._launchOrb("red", this.red.x, this.red.y);
       return;
     }
     if (this.state === "BLUE" && this.blue.alpha > 0.15) {
-      this._launchOrb("blue", this.blue.x, this.blue.y, this.blue.vx, this.blue.vy);
+      this._launchOrb("blue", this.blue.x, this.blue.y);
       return;
     }
     if (this.state === "DUAL" && this.red.alpha > 0.15 && this.blue.alpha > 0.15) {
-      if (this.onThrow) {
-        this.onThrow("red", this.red.x, this.red.y, -360, -140);
-        this.onThrow("blue", this.blue.x, this.blue.y, 360, -140);
-      }
-      this.state = "FIRE";
-      this.fireCooldown = 0.7;
-      this.red.active = false;
-      this.blue.active = false;
-      this.red.alpha = 0;
-      this.blue.alpha = 0;
-      this.closeness = 0;
+      const mx = (this.red.x + this.blue.x) * 0.5;
+      const my = (this.red.y + this.blue.y) * 0.5;
+      this._launchOrb("purple", mx, my);
       return;
     }
     const fx = this.purple.alpha > 0.2 ? this.purple.x : w * 0.5;
     const fy = this.purple.alpha > 0.2 ? this.purple.y : h * 0.5;
-    this._launchOrb("purple", fx, fy, this.purple.vx, this.purple.vy);
+    this._launchOrb("purple", fx, fy);
   }
 
   _launchOrb(type, x, y, vx = 0, vy = 0) {
@@ -555,16 +557,7 @@ export class GestureController {
       this.red.hold += dt;
       this.blue.hold += dt;
 
-      // Forward thrust or open either hand to launch Red or Blue straight to center!
-      if (this._checkForwardThrust(this.red, 0.32) || (this.red.hold >= 0.34 && h1.isOpenPalm)) {
-        this._launchOrb("red", this.red.x, this.red.y);
-        return;
-      }
-      if (this._checkForwardThrust(this.blue, 0.32) || (this.blue.hold >= 0.34 && h2.isOpenPalm)) {
-        this._launchOrb("blue", this.blue.x, this.blue.y);
-        return;
-      }
-
+      // Mode 2 Tangan: Red & Blue NEVER throw individually — ONLY Hollow Purple can be thrown after merging!
       const gap = dist2D(this.red, this.blue);
       const mergeThreshold = avgScale * 0.95;
       const maxLinkGap = avgScale * 3.6;
@@ -580,16 +573,10 @@ export class GestureController {
     }
 
     if (h1Active) {
+      // Mode 2 Tangan: Red or Blue on a single hand stays locked (never throws — raise 2nd hand to merge into Purple!)
       const isBlueOnly = h1.middleExt && !h1.indexExt;
       const orb = isBlueOnly ? this.blue : this.red;
       const other = isBlueOnly ? this.red : this.blue;
-      const type = isBlueOnly ? "blue" : "red";
-
-      if (h1.isOpenPalm && this.lastSingleType && this.lastSingleTimer > 0) {
-        const prevOrb = this.lastSingleType === "red" ? this.red : this.blue;
-        this._launchOrb(this.lastSingleType, prevOrb.x, prevOrb.y);
-        return;
-      }
 
       orb.active = true;
       other.active = false;
@@ -601,15 +588,6 @@ export class GestureController {
       this._trackOrb(orb, t1.x, t1.y - orbScale * 0.28, h1.handScale, isBlueOnly ? h1.middleZ : h1.indexZ, dt);
       orb.hold += dt;
       this.state = isBlueOnly ? "BLUE" : "RED";
-
-      if (orb.hold >= 0.2) {
-        this.lastSingleType = type;
-        this.lastSingleTimer = 0.45;
-      }
-
-      if (this._checkForwardThrust(orb, 0.28)) {
-        this._launchOrb(type, orb.x, orb.y);
-      }
       return;
     }
 
