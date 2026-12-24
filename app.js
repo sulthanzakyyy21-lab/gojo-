@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=12";
-import { HollowPurpleVFX } from "./vfx.js?v=12";
-import { GestureController } from "./gesture.js?v=12";
+import { CursedAudio } from "./audio.js?v=13";
+import { HollowPurpleVFX } from "./vfx.js?v=13";
+import { GestureController } from "./gesture.js?v=13";
 
 const viewport = document.getElementById("viewport");
 const video = document.getElementById("webcam");
@@ -36,10 +36,10 @@ const audio = new CursedAudio();
 const vfx = new HollowPurpleVFX(isMobile);
 const gesture = new GestureController();
 
-// Tiny reusable offscreen canvas to feed fast downscaled ~320px frames to MediaPipe AI
+// Reusable offscreen canvas to feed sharp 480px frames to MediaPipe AI in the background
 const aiCanvas = document.createElement("canvas");
-aiCanvas.width = 320;
-aiCanvas.height = 240;
+aiCanvas.width = 480;
+aiCanvas.height = 360;
 const aiCtx = aiCanvas.getContext("2d", { alpha: false, desynchronized: true });
 
 // Background Web Worker state (keeps main render thread 100% locked at 60 FPS!)
@@ -57,6 +57,7 @@ let switchingCam = false;
 let showSkeleton = false;
 let lastVideoTime = -1;
 let latestHands = [];
+let latestWorldHands = [];
 let latestHandedness = [];
 let running = false;
 
@@ -95,8 +96,8 @@ window.addEventListener("resize", resizeCanvas);
 resizeCanvas();
 
 function getDesiredNumHands() {
-  // Mode 1 Tangan only needs 1 hand -> ~2x faster AI inference!
-  return gesture.mode === "two-hand" ? 2 : 1;
+  // Auto and 2-hand modes track 2 hands; explicit 1-hand mode tracks 1 hand
+  return gesture.mode === "one-hand" ? 1 : 2;
 }
 
 function syncNumHands() {
@@ -109,7 +110,10 @@ function syncNumHands() {
 }
 
 function updateModeLabels(mode) {
-  if (mode === "one-hand") {
+  if (mode === "auto") {
+    drawerGuide.textContent =
+      "Auto: 1 Tangan (Kanan Telunjuk=Merah, Kiri Telunjuk=Biru) • 2 Tangan Pisah=Manual • Rapatkan=Gojo Seal!";
+  } else if (mode === "one-hand") {
     drawerGuide.textContent =
       "Tangan Kanan: Telunjuk=Merah, Tengah=Biru • Tangan Kiri: Telunjuk=Biru, Tengah=Merah • Rapatkan=Ungu";
   } else if (mode === "two-hand") {
@@ -154,9 +158,9 @@ async function initMainThreadFallback() {
       baseOptions: { modelAssetPath: modelUrl, delegate: "GPU" },
       runningMode: "VIDEO",
       numHands,
-      minHandDetectionConfidence: 0.5,
-      minHandPresenceConfidence: 0.48,
-      minTrackingConfidence: 0.48,
+      minHandDetectionConfidence: 0.58,
+      minHandPresenceConfidence: 0.56,
+      minTrackingConfidence: 0.56,
     });
     aiBadge.textContent = "⚡ Direct GPU";
   } catch {
@@ -164,9 +168,9 @@ async function initMainThreadFallback() {
       baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
       runningMode: "VIDEO",
       numHands,
-      minHandDetectionConfidence: 0.5,
-      minHandPresenceConfidence: 0.48,
-      minTrackingConfidence: 0.48,
+      minHandDetectionConfidence: 0.58,
+      minHandPresenceConfidence: 0.56,
+      minTrackingConfidence: 0.56,
     });
     aiBadge.textContent = "⚡ Direct CPU";
   }
@@ -200,7 +204,7 @@ async function initAI() {
     }, 12000);
 
     try {
-      worker = new Worker("./hand-worker.js?v=12");
+      worker = new Worker("./hand-worker.js?v=13");
       worker.onmessage = (e) => {
         const msg = e.data;
         if (!msg) return;
@@ -215,6 +219,7 @@ async function initAI() {
           finish(false);
         } else if (msg.type === "result") {
           latestHands = msg.landmarks || [];
+          latestWorldHands = msg.worldLandmarks || [];
           latestHandedness = msg.handedness || [];
           workerBusy = false;
         }
@@ -249,14 +254,21 @@ function stopCurrentStream() {
   video.classList.add("hidden-cam");
   cameraReady = false;
   latestHands = [];
+  latestWorldHands = [];
   latestHandedness = [];
   lastVideoTime = -1;
 }
 
 function syncAICanvasAspect() {
   if (!video.videoWidth || !video.videoHeight) return;
-  const targetW = 320;
-  const targetH = Math.max(180, Math.round(targetW * (video.videoHeight / video.videoWidth)));
+  const maxEdge = 480;
+  const isPortrait = video.videoHeight > video.videoWidth;
+  const targetW = isPortrait
+    ? Math.max(240, Math.round(maxEdge * (video.videoWidth / video.videoHeight)))
+    : maxEdge;
+  const targetH = isPortrait
+    ? maxEdge
+    : Math.max(240, Math.round(maxEdge * (video.videoHeight / video.videoWidth)));
   if (aiCanvas.width !== targetW || aiCanvas.height !== targetH) {
     aiCanvas.width = targetW;
     aiCanvas.height = targetH;
@@ -342,7 +354,7 @@ async function flipCamera() {
   const nextFacing = facingMode === "user" ? "environment" : "user";
   try {
     if (gesture.mode === "demo") {
-      setModeUI("one-hand");
+      setModeUI("auto");
     }
     await openCameraStream(nextFacing);
     await initAI();
@@ -410,7 +422,7 @@ function dispatchHandDetection(now) {
     return;
   }
 
-  // Path B: Main-thread fallback (still uses tiny 320px canvas + throttled cadence)
+  // Path B: Main-thread fallback (still uses 480px canvas + throttled cadence)
   if (useFallbackMainThread && fallbackLandmarker && now - lastFallbackDetectTs >= 50) {
     lastVideoTime = video.currentTime;
     lastFallbackDetectTs = now;
@@ -418,9 +430,11 @@ function dispatchHandDetection(now) {
     aiCtx.drawImage(video, 0, 0, aiCanvas.width, aiCanvas.height);
     const result = fallbackLandmarker.detectForVideo(aiCanvas, now);
     latestHands = result.landmarks || [];
-    latestHandedness = (result.handedness || []).map(
-      (h) => (h && h[0] && h[0].categoryName) || "Left"
-    );
+    latestWorldHands = result.worldLandmarks || [];
+    latestHandedness = (result.handedness || []).map((h) => ({
+      label: (h && h[0] && h[0].categoryName) || "Left",
+      score: (h && h[0] && h[0].score) || 0.5,
+    }));
   }
 }
 
@@ -469,36 +483,39 @@ function updateHUD(state) {
   trackFire.classList.toggle("active", state === "FIRE");
 
   const isRear = facingMode === "environment";
+  const isTwoHandView =
+    gesture.mode === "two-hand" ||
+    (gesture.mode === "auto" && (gesture.seal || gesture.wasWideDual || gesture.purpleFromTwoHand));
   if (state === "IDLE") {
     stateText.textContent =
       gesture.mode === "two-hand"
         ? "Rapatkan 2 Tangan (Seal) / Pisah"
+        : gesture.mode === "auto"
+        ? "Auto • 1 atau 2 Tangan"
         : gesture.mode === "demo"
         ? "Sentuh Layar"
         : "Angkat Telunjuk / Tengah";
   } else if (state === "SEAL_SUMMON") {
     stateText.textContent = "⚡ GOJO SEAL — Red & Blue!";
   } else if (state === "RED") {
-    stateText.textContent =
-      gesture.mode === "two-hand"
-        ? "RED 赫 • Angkat Tangan 2 (Biru)"
-        : isRear
-        ? "RED 赫 • Tunjuk ke Depan = Lempar Jauh"
-        : "RED 赫 • Arahkan ke Kamera = Lempar";
+    stateText.textContent = isTwoHandView
+      ? "RED 赫 • Angkat Tangan 2 (Biru)"
+      : isRear
+      ? "RED 赫 • Tunjuk ke Depan = Lempar Jauh"
+      : "RED 赫 • Arahkan ke Kamera = Lempar";
   } else if (state === "BLUE") {
-    stateText.textContent =
-      gesture.mode === "two-hand"
-        ? "BLUE 蒼 • Angkat Tangan 2 (Merah)"
-        : isRear
-        ? "BLUE 蒼 • Tunjuk ke Depan = Lempar Jauh"
-        : "BLUE 蒼 • Arahkan ke Kamera = Lempar";
+    stateText.textContent = isTwoHandView
+      ? "BLUE 蒼 • Angkat Tangan 2 (Merah)"
+      : isRear
+      ? "BLUE 蒼 • Tunjuk ke Depan = Lempar Jauh"
+      : "BLUE 蒼 • Arahkan ke Kamera = Lempar";
   } else if (state === "DUAL") {
     stateText.textContent = "RED ⚡ BLUE • Dekatkan / Rapatkan!";
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
     stateText.textContent =
-      isRear && gesture.mode === "one-hand"
+      isRear && !isTwoHandView
         ? "PURPLE 茈 • Tunjuk Depan / Buka!"
         : "PURPLE 茈 • Bidik / Buka 5 Jari!";
   } else if (state === "FIRE") {
@@ -535,7 +552,7 @@ function startLoop() {
     const rearCam = facingMode === "environment";
     const videoRect = getVideoCoverRect();
 
-    // Update gesture state machine
+    // Update gesture state machine (with true 3D worldLandmarks + handedness scores!)
     const { analyzedHands, state } = gesture.update(
       dt,
       latestHands,
@@ -544,7 +561,8 @@ function startLoop() {
       videoRect,
       mirrored,
       rearCam,
-      latestHandedness
+      latestHandedness,
+      latestWorldHands
     );
     updateHUD(state);
 

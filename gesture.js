@@ -1,16 +1,29 @@
 /**
- * Precision Gesture Controller v8 for Gojo Satoru.
- * Key improvements:
- *  - Strict curl-proof finger extension check (2D joint straightness + distance ratio)
- *    so raising ONLY 1 finger NEVER falsely spawns Blue/Red on curled fingers!
- *  - Gambar 1 (pointing UP) = charge/pose, wave freely with ZERO accidental throws!
- *  - Gambar 2 (pointing STRAIGHT AT CAMERA) = auto-detects 2D foreshortening + 3D Z forward
- *    for ~0.13s -> launches RED / BLUE (Mode 1 Tangan) or HOLLOW PURPLE (Mode 1 & 2 Tangan)!
- *  - Mode 2 Tangan: RED & BLUE stay 100% locked (only HOLLOW PURPLE launches).
+ * Precision Gesture Controller v13 for Gojo Satoru.
+ * Major accuracy upgrades:
+ *  - True 3D `worldLandmarks` joint-angle analysis (curl-proof across phone angles/orientations!)
+ *  - Persistent handedness locking (eliminates Red <-> Blue flicker when tilting/pointing)
+ *  - Temporal gesture debounce / hysteresis (0.065s confirmation stops 1-frame glitch blinks)
+ *  - Seamless `auto` default mode (1-hand, 2-hand manual, and 2-hand Gojo Seal automatically!)
+ *  - Hand-aware mapping: Right Hand (Index=Red, Middle=Blue) | Left Hand (Index=Blue, Middle=Red)
  */
 
 function dist2D(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function dist3D(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function normalize3(x, y, z) {
+  const len = Math.hypot(x, y, z);
+  if (len < 1e-6) return { x: 0, y: 0, z: 0 };
+  return { x: x / len, y: y / len, z: z / len };
+}
+
+function dot3(a, b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
 function lerp(a, b, t) {
@@ -18,11 +31,9 @@ function lerp(a, b, t) {
 }
 
 /**
- * Computes cosine of angle between MCP->PIP and PIP->TIP in 2D.
- * Straight extended finger -> near +1.0 (> 0.55).
- * Curled finger in a fist -> bends back (< 0.35, often negative).
+ * Computes cosine of angle between MCP->PIP and PIP->TIP in 2D (fallback when worldLandmarks absent).
  */
-function fingerStraightness(mcp, pip, tip) {
+function fingerStraightness2D(mcp, pip, tip) {
   const v1x = pip.x - mcp.x;
   const v1y = pip.y - mcp.y;
   const v2x = tip.x - pip.x;
@@ -33,7 +44,20 @@ function fingerStraightness(mcp, pip, tip) {
   return (v1x * v2x + v1y * v2y) / (l1 * l2);
 }
 
-function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false, rawHandedness = "Left") {
+function parseHandedInfo(rawInfo) {
+  if (rawInfo && typeof rawInfo === "object") {
+    return {
+      label: rawInfo.label || "Left",
+      score: typeof rawInfo.score === "number" ? rawInfo.score : 0.5,
+    };
+  }
+  return {
+    label: rawInfo || "Left",
+    score: 0.65,
+  };
+}
+
+function analyzeHand(landmarks, worldLandmarks, viewRect, mirrored = true, awayAimMode = false, handedInfo = null) {
   const { offsetX, offsetY, drawW, drawH } = viewRect;
   const pt = (i) => ({
     x: offsetX + (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * drawW,
@@ -41,24 +65,24 @@ function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false, 
     z: landmarks[i].z || 0,
   });
 
+  const info = parseHandedInfo(handedInfo);
   // MediaPipe assumes mirrored input; since we pass raw unmirrored camera frames,
   // "Left" = user's physical Right hand, "Right" = user's physical Left hand.
-  const physicalHand = rawHandedness === "Right" ? "Left" : "Right";
+  const physicalHand = info.label === "Right" ? "Left" : "Right";
 
   const lm = landmarks.map((_, idx) => pt(idx));
+  const hasWorld = Array.isArray(worldLandmarks) && worldLandmarks.length === 21;
+  const wLm = hasWorld ? worldLandmarks : null;
+
   const wrist = lm[0];
   const indexMcp = lm[5];
   const middleMcp = lm[9];
   const pinkyMcp = lm[17];
   const handScale = Math.max(28, dist2D(wrist, middleMcp));
+  const palm3D = hasWorld ? Math.max(0.04, dist3D(wLm[9], wLm[0])) : 0.08;
 
   /**
-   * Strict finger extension check:
-   *  - Case 1 (Gambar 1): Upright/extended finger (strict joint straightness + length ratio).
-   *  - Case 2 (Gambar 2):
-   *      * Front camera (awayAimMode=false): pointing TOWARD lens (z negative, mcp.z - tip.z > 0).
-   *      * Rear camera 1-hand POV (awayAimMode=true): pointing AWAY from lens toward target
-   *        (z positive, tip.z - mcp.z > 0 + 2D foreshortening, while rejecting curled fists!).
+   * True 3D curl-proof finger extension & camera-aim check (with 2D fallback).
    */
   const checkFinger = (mcpIdx, pipIdx, dipIdx, tipIdx) => {
     const mcp = lm[mcpIdx];
@@ -69,28 +93,84 @@ function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false, 
     const dPip = dist2D(wrist, pip);
     const dMcp = dist2D(wrist, mcp);
     const len2D = dist2D(mcp, tip);
-    const straight = fingerStraightness(mcp, pip, tip);
-    const zToward = mcp.z - tip.z; // Positive when pointing TOWARD camera (front selfie)
+    const straight2D = fingerStraightness2D(mcp, pip, tip);
+    const zToward = mcp.z - tip.z;
     const wristZToward = wrist.z - tip.z;
-    const zAway = tip.z - mcp.z; // Positive when pointing AWAY from camera (rear FPS POV)
+    const zAway = tip.z - mcp.z;
     const wristZAway = tip.z - wrist.z;
 
+    if (hasWorld) {
+      const wMcp = wLm[mcpIdx];
+      const wPip = wLm[pipIdx];
+      const wDip = wLm[dipIdx];
+      const wTip = wLm[tipIdx];
+
+      const v1 = normalize3(wPip.x - wMcp.x, wPip.y - wMcp.y, wPip.z - wMcp.z);
+      const v2 = normalize3(wDip.x - wPip.x, wDip.y - wPip.y, wDip.z - wPip.z);
+      const v3 = normalize3(wTip.x - wDip.x, wTip.y - wDip.y, wTip.z - wDip.z);
+
+      const cosPip = dot3(v1, v2);
+      const cosDip = dot3(v2, v3);
+      const len3D = dist3D(wMcp, wTip);
+      const lenRatio3D = len3D / palm3D;
+      const dir3 = normalize3(wTip.x - wMcp.x, wTip.y - wMcp.y, wTip.z - wMcp.z);
+
+      // Curled fingers in a fist have cosPip < 0.35 and lenRatio3D < 0.52 regardless of camera angle!
+      const straight3D = cosPip > 0.62 && cosDip > 0.52 && lenRatio3D > 0.68;
+      const aimEligible3D = cosPip > 0.55 && lenRatio3D > 0.62;
+
+      let pointingAim = false;
+      if (aimEligible3D) {
+        if (awayAimMode) {
+          // Rear camera 1-hand POV: finger points straight AWAY from lens
+          pointingAim =
+            dir3.z >= 0.48 ||
+            (len2D < handScale * 0.84 && zAway >= 0.028 && straight3D);
+        } else {
+          // Front camera: finger points straight AT lens (Gambar 2)
+          pointingAim =
+            -dir3.z >= 0.54 ||
+            (len2D < handScale * 0.85 && zToward >= 0.045);
+        }
+      }
+
+      const extended = straight3D || pointingAim;
+      const upright = extended && !pointingAim;
+
+      return {
+        extended,
+        upright,
+        pointingAtCamera: pointingAim,
+        len2D,
+        lenRatio3D,
+        cosPip,
+        cosDip,
+        dir3,
+        zForward: awayAimMode ? Math.max(dir3.z * 0.1, zAway) : Math.max(-dir3.z * 0.1, zToward),
+        straight: cosPip,
+        tip,
+        mcp,
+      };
+    }
+
+    // Fallback: 2D joint straightness + distance ratios
     const clearlyExtended =
       dTip > dPip * 1.2 &&
       dTip > dMcp * 1.42 &&
       len2D > handScale * 0.56 &&
-      straight > 0.5;
+      straight2D > 0.5;
 
     let pointingAim = false;
     if (awayAimMode) {
-      // Rear camera POV: finger points straight forward AWAY from camera (into the distance!)
-      const notCurled = dTip > dMcp * 1.05 && tip.y < mcp.y + handScale * 0.14 && tip.y <= pip.y + handScale * 0.14;
+      const notCurled =
+        dTip > dMcp * 1.05 &&
+        tip.y < mcp.y + handScale * 0.14 &&
+        tip.y <= pip.y + handScale * 0.14;
       pointingAim =
         notCurled &&
         len2D < handScale * 0.9 &&
-        (zAway >= 0.032 || wristZAway >= 0.055 || (zAway >= 0.012 && len2D < handScale * 0.64 && straight > 0.2));
+        (zAway >= 0.032 || wristZAway >= 0.055 || (zAway >= 0.012 && len2D < handScale * 0.64 && straight2D > 0.2));
     } else {
-      // Front camera: finger points straight AT the camera lens (Gambar 2)
       pointingAim =
         (zToward >= 0.048 || wristZToward >= 0.088) &&
         dTip > dMcp * 1.02 &&
@@ -103,27 +183,40 @@ function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false, 
       upright: clearlyExtended && !pointingAim,
       pointingAtCamera: pointingAim,
       len2D,
+      lenRatio3D: len2D / handScale,
+      cosPip: straight2D,
+      cosDip: straight2D,
+      dir3: { x: 0, y: -1, z: 0 },
       zForward: awayAimMode ? zAway : zToward,
-      straight,
+      straight: straight2D,
       tip,
       mcp,
     };
   };
 
-  const thumbExt = dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.18;
+  const thumbExt = hasWorld
+    ? dist3D(wLm[4], wLm[17]) > dist3D(wLm[3], wLm[17]) * 1.16
+    : dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.18;
+
   const index = checkFinger(5, 6, 7, 8);
   const middle = checkFinger(9, 10, 11, 12);
   const ring = checkFinger(13, 14, 15, 16);
   const pinky = checkFinger(17, 18, 19, 20);
 
-  // Extra anti-bleed guard: if index is tall & straight while middle is much shorter/bent -> reject middle false positive
+  // Anti-bleed guard between index and middle fingers
   let indexExt = index.extended;
   let middleExt = middle.extended;
-  if (index.upright && middleExt && !middle.pointingAtCamera && middle.len2D < index.len2D * 0.62) {
-    middleExt = false;
-  }
-  if (middle.upright && indexExt && !index.pointingAtCamera && index.len2D < middle.len2D * 0.62) {
-    indexExt = false;
+
+  if (hasWorld) {
+    if (index.cosPip > 0.72 && middle.cosPip < 0.45) middleExt = false;
+    if (middle.cosPip > 0.72 && index.cosPip < 0.45) indexExt = false;
+  } else {
+    if (index.upright && middleExt && !middle.pointingAtCamera && middle.len2D < index.len2D * 0.62) {
+      middleExt = false;
+    }
+    if (middle.upright && indexExt && !index.pointingAtCamera && index.len2D < middle.len2D * 0.62) {
+      indexExt = false;
+    }
   }
 
   const extendedCount =
@@ -140,7 +233,9 @@ function analyzeHand(landmarks, viewRect, mirrored = true, awayAimMode = false, 
 
   return {
     landmarks: lm,
-    physicalHand, // "Right" (Tangan Kanan) | "Left" (Tangan Kiri)
+    hasWorld,
+    physicalHand, // Stabilized by _stabilizeHands()
+    handedScore: info.score,
     wrist,
     handScale,
     thumbExt,
@@ -169,31 +264,44 @@ function makeOrb(radius) {
     radius,
     hold: 0,
     charge: 0,
-    wasUp: false, // True once user held finger upright (Gambar 1)
-    upLen: 0, // Baseline upright finger 2D length (auto-calibrated per user!)
-    aimTimer: 0, // How long finger has been aimed at camera (Gambar 2)
+    wasUp: false,
+    upLen: 0,
+    aimTimer: 0,
   };
 }
 
 export class GestureController {
   constructor() {
-    this.mode = "one-hand"; // "one-hand" | "two-hand" | "demo"
-    this.state = "IDLE"; // IDLE | RED | BLUE | DUAL | MERGING | PURPLE | FIRE
+    this.mode = "auto"; // "auto" | "one-hand" | "two-hand" | "demo"
+    this.state = "IDLE"; // IDLE | RED | BLUE | DUAL | MERGING | PURPLE | SEAL_SUMMON | FIRE
 
     this.red = makeOrb(26);
     this.blue = makeOrb(26);
     this.purple = makeOrb(52);
 
+    this.time = 0;
     this.closeness = 0;
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
     this.lostHandTimer = 0;
 
-    // Gojo 2-Hand Clasped Seal ("Sepertinya aku akan sedikit kasar") auto-sequence state
+    // Temporal debounce / hysteresis for 1-hand poses (kills 1-frame flicker!)
+    this.poseCandidate = "IDLE";
+    this.poseHoldTime = 0;
+
+    // Persistent handedness tracks (prevents Red <-> Blue swapping during camera-aim tilt!)
+    this.handTracks = [];
+    this.nextTrackId = 1;
+
+    // Auto mode hand-count transition grace + origin tracking for Purple throws
+    this.twoHandGrace = 0;
+    this.purpleFromTwoHand = false;
+
+    // Gojo 2-Hand Clasped Seal auto-sequence state
     this.wasWideDual = false;
     this.sealHoldTimer = 0;
-    this.seal = null; // { phase: "summon"|"converge"|"purple", age, cx, cy, startSep, orbR }
+    this.seal = null;
 
     // Demo mouse state
     this.demo = {
@@ -205,7 +313,7 @@ export class GestureController {
     };
 
     this.onMerge = null;
-    this.onThrow = null; // (type: "red" | "blue" | "purple", x, y, vx, vy)
+    this.onThrow = null; // (type: "red" | "blue" | "purple", x, y, receding)
   }
 
   setMode(newMode) {
@@ -227,24 +335,123 @@ export class GestureController {
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
+    this.poseCandidate = "IDLE";
+    this.poseHoldTime = 0;
+    this.twoHandGrace = 0;
+    this.purpleFromTwoHand = false;
     this.wasWideDual = false;
     this.sealHoldTimer = 0;
     this.seal = null;
+    this.handTracks = [];
+  }
+
+  /**
+   * Matches detected hands to spatial tracks and locks Right/Left handedness once confident.
+   */
+  _stabilizeHands(hands, w, h) {
+    const now = this.time;
+    const maxMatchDist = Math.max(w, h) * 0.24;
+
+    // Expire tracks unseen for > 0.35s
+    this.handTracks = this.handTracks.filter((tr) => now - tr.lastSeen <= 0.35);
+
+    const usedTrackIds = new Set();
+    const matched = [];
+
+    for (const hand of hands) {
+      let bestTrack = null;
+      let bestDist = maxMatchDist;
+      for (const tr of this.handTracks) {
+        if (usedTrackIds.has(tr.id)) continue;
+        const d = dist2D(hand.palmCenter, tr);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTrack = tr;
+        }
+      }
+
+      if (!bestTrack) {
+        bestTrack = {
+          id: this.nextTrackId++,
+          x: hand.palmCenter.x,
+          y: hand.palmCenter.y,
+          rightVotes: 0,
+          leftVotes: 0,
+          lockedHand: null,
+          lastSeen: now,
+        };
+        this.handTracks.push(bestTrack);
+      }
+
+      usedTrackIds.add(bestTrack.id);
+      bestTrack.x = hand.palmCenter.x;
+      bestTrack.y = hand.palmCenter.y;
+      bestTrack.lastSeen = now;
+
+      if (!bestTrack.lockedHand) {
+        if (hand.physicalHand === "Right") {
+          bestTrack.rightVotes += hand.handedScore;
+        } else {
+          bestTrack.leftVotes += hand.handedScore;
+        }
+        if (Math.abs(bestTrack.rightVotes - bestTrack.leftVotes) >= 1.6) {
+          bestTrack.lockedHand = bestTrack.rightVotes >= bestTrack.leftVotes ? "Right" : "Left";
+        }
+      }
+
+      hand.physicalHand =
+        bestTrack.lockedHand || (bestTrack.rightVotes >= bestTrack.leftVotes ? "Right" : "Left");
+      matched.push({ hand, track: bestTrack });
+    }
+
+    // If two hands are visible and somehow carry the same label, resolve cleanly
+    if (matched.length === 2 && matched[0].hand.physicalHand === matched[1].hand.physicalHand) {
+      const m0 = matched[0];
+      const m1 = matched[1];
+      const margin0 = Math.abs(m0.track.rightVotes - m0.track.leftVotes);
+      const margin1 = Math.abs(m1.track.rightVotes - m1.track.leftVotes);
+
+      if (m0.track.lockedHand && !m1.track.lockedHand) {
+        m1.hand.physicalHand = m0.hand.physicalHand === "Right" ? "Left" : "Right";
+      } else if (m1.track.lockedHand && !m0.track.lockedHand) {
+        m0.hand.physicalHand = m1.hand.physicalHand === "Right" ? "Left" : "Right";
+      } else if (Math.abs(margin0 - margin1) > 0.6) {
+        if (margin0 > margin1) {
+          m1.hand.physicalHand = m0.hand.physicalHand === "Right" ? "Left" : "Right";
+        } else {
+          m0.hand.physicalHand = m1.hand.physicalHand === "Right" ? "Left" : "Right";
+        }
+      } else {
+        // Horizontal tie-breaker: larger X on screen is Right hand
+        if (m0.hand.palmCenter.x >= m1.hand.palmCenter.x) {
+          m0.hand.physicalHand = "Right";
+          m1.hand.physicalHand = "Left";
+        } else {
+          m0.hand.physicalHand = "Left";
+          m1.hand.physicalHand = "Right";
+        }
+      }
+    }
+
+    return hands;
   }
 
   manualFire(w, h, rearCam = false) {
-    // Mode 2 Tangan: Red & Blue stay locked — ONLY Hollow Purple (always front-style full-screen!)
-    if (this.mode === "two-hand") {
+    // Mode 2 Tangan (or Auto mode currently holding 2-hand / Seal): only Hollow Purple, front-style full-screen!
+    if (
+      this.mode === "two-hand" ||
+      (this.mode === "auto" && (this.seal || this.wasWideDual || this.purpleFromTwoHand))
+    ) {
       if (this.state === "PURPLE" && this.purple.alpha > 0.15) {
         this._launchOrb("purple", this.purple.x, this.purple.y, false);
-      } else if (this.state === "IDLE") {
+      } else if (this.state === "IDLE" || this.state === "SEAL_SUMMON") {
         this._launchOrb("purple", w * 0.5, h * 0.5, false);
       }
       return;
     }
 
-    // Rear camera POV fast-receding throw applies ONLY to Mode 1 Tangan!
-    const receding = rearCam && this.mode === "one-hand";
+    // Rear camera POV fast-receding throw applies to 1-hand mode (and Auto mode with 1 hand)
+    const receding = rearCam && (this.mode === "one-hand" || this.mode === "auto");
 
     if (this.state === "RED" && this.red.alpha > 0.15) {
       this._launchOrb("red", this.red.x, this.red.y, receding);
@@ -284,6 +491,10 @@ export class GestureController {
     if (type === "purple") this.purple.alpha = 0;
 
     this.closeness = 0;
+    this.poseCandidate = "IDLE";
+    this.poseHoldTime = 0;
+    this.twoHandGrace = 0;
+    this.purpleFromTwoHand = false;
     this.wasWideDual = false;
     this.sealHoldTimer = 0;
     this.seal = null;
@@ -303,12 +514,6 @@ export class GestureController {
     }
   }
 
-  /**
-   * Checks the Gambar 1 (upright) -> Gambar 2 (pointing straight at camera) transition!
-   *  - While pointing UP (Gambar 1): calibrates orb.upLen and NEVER triggers even when waved fast!
-   *  - When angled straight at the camera lens (Gambar 2): 2D length foreshortens + 3D Z pushes forward ->
-   *    holds for 0.13s to confirm -> returns true to launch!
-   */
   _updateCameraAimTrigger(orb, finger, handScale, dt, awayAimMode = false) {
     if (finger.upright) {
       orb.wasUp = true;
@@ -324,7 +529,7 @@ export class GestureController {
 
     if (orb.wasUp && orb.hold >= 0.24 && aimedForward) {
       orb.aimTimer += dt;
-      if (orb.aimTimer >= 0.12) {
+      if (orb.aimTimer >= 0.13) {
         return true;
       }
     } else {
@@ -333,16 +538,42 @@ export class GestureController {
     return false;
   }
 
-  update(dt, rawHands, w, h, viewRect, mirrored = true, rearCam = false, rawHandedness = []) {
+  update(
+    dt,
+    rawHands,
+    w,
+    h,
+    viewRect,
+    mirrored = true,
+    rearCam = false,
+    rawHandedness = [],
+    rawWorldHands = []
+  ) {
+    this.time += dt;
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
-    // Rear camera POV away-pointing applies ONLY to Mode 1 Tangan (NOT Mode 2 Tangan!)
-    const awayAimMode = rearCam && this.mode === "one-hand";
-    const hands =
+    // Rear camera POV away-pointing applies ONLY to 1-hand mode (or Auto mode while using 1 hand)
+    const awayAimMode = rearCam && (this.mode === "one-hand" || this.mode === "auto");
+
+    let hands =
       this.mode === "demo"
         ? []
         : (rawHands || []).map((lm, i) =>
-            analyzeHand(lm, rect, mirrored, awayAimMode, rawHandedness[i] || "Left")
+            analyzeHand(
+              lm,
+              rawWorldHands && rawWorldHands[i],
+              rect,
+              mirrored,
+              awayAimMode,
+              rawHandedness && rawHandedness[i]
+            )
           );
+
+    if (hands.length > 0) {
+      hands = this._stabilizeHands(hands, w, h);
+    } else {
+      // Still expire old tracks when no hands are detected
+      this.handTracks = this.handTracks.filter((tr) => this.time - tr.lastSeen <= 0.35);
+    }
 
     if (this.fireCooldown > 0) {
       this.fireCooldown -= dt;
@@ -360,9 +591,29 @@ export class GestureController {
     }
 
     if (this.mode === "one-hand") {
-      this._updateOneHand(dt, hands, awayAimMode);
-    } else {
+      this._updateOneHand(dt, hands, rearCam);
+    } else if (this.mode === "two-hand") {
       this._updateTwoHand(dt, hands, w, h);
+    } else {
+      // Seamless AUTO mode!
+      if (this.seal) {
+        this._updateSealAuto(dt, hands, w, h);
+      } else if (hands.length >= 2) {
+        this.twoHandGrace = 0.25;
+        this._updateTwoHand(dt, hands, w, h);
+      } else if (
+        this.twoHandGrace > 0 &&
+        (this.wasWideDual ||
+          this.state === "DUAL" ||
+          this.state === "MERGING" ||
+          (this.state === "PURPLE" && this.purpleFromTwoHand))
+      ) {
+        this.twoHandGrace = Math.max(0, this.twoHandGrace - dt);
+        this._updateTwoHand(dt, hands, w, h);
+      } else {
+        this.twoHandGrace = 0;
+        this._updateOneHand(dt, hands, rearCam);
+      }
     }
 
     this._fadeOrbs(dt);
@@ -385,7 +636,7 @@ export class GestureController {
     const spreadThreshold = hand.handScale * 0.56;
     const orbScale = Math.max(20, Math.min(44, hand.handScale * 0.24));
 
-    // 1. HOLLOW PURPLE active -> Buka 5 Jari ATAU arahkan 2 jari menghadap kamera (Gambar 2)!
+    // 1. HOLLOW PURPLE active -> Buka 5 Jari ATAU arahkan 2 jari ke kamera (Gambar 2)!
     if (this.state === "PURPLE") {
       if (hand.extendedCount === 0) {
         this.purple.active = false;
@@ -393,7 +644,10 @@ export class GestureController {
         this.purple.hold = 0;
         this.purple.wasUp = false;
         this.purple.aimTimer = 0;
+        this.purpleFromTwoHand = false;
         this.state = "IDLE";
+        this.poseCandidate = "IDLE";
+        this.poseHoldTime = 0;
         return;
       }
 
@@ -405,7 +659,6 @@ export class GestureController {
       this._trackOrb(this.purple, anchorX, anchorY, dt);
       this.purple.radius = orbScale * (1.75 + this.purple.charge * 0.65);
 
-      // Launch Purple via Open Palm OR pointing fingers (at camera on front cam; away from camera on rear cam!)
       const aimed =
         this._updateCameraAimTrigger(this.purple, hand.index, hand.handScale, dt, awayAimMode) ||
         (hand.index.pointingAtCamera && hand.middle.pointingAtCamera && this.purple.hold >= 0.35);
@@ -415,7 +668,7 @@ export class GestureController {
       return;
     }
 
-    // 2. Merging transition
+    // 2. Merging transition (never debounced)
     if (this.state === "MERGING") {
       this.mergeTimer += dt;
       const midX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
@@ -436,16 +689,49 @@ export class GestureController {
         this.purple.wasUp = true;
         this.purple.upLen = hand.index.len2D || hand.handScale;
         this.purple.aimTimer = 0;
+        this.purpleFromTwoHand = false;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
       return;
     }
 
-    // 3. 2 fingers (Index + Middle strictly extended, Ring & Pinky closed) -> RED + BLUE
-    //    Tangan Kanan: Telunjuk=RED, Tengah=BLUE | Tangan Kiri: Telunjuk=BLUE, Tengah=RED
-    if (hand.indexExt && hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
-      const isLeftHand = hand.physicalHand === "Left";
+    // Determine raw candidate pose for debounce/hysteresis
+    const isLeftHand = hand.physicalHand === "Left";
+    const isDualPose = hand.indexExt && hand.middleExt && !hand.ringExt && !hand.pinkyExt;
+    const singleIndex = hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt;
+    const singleMiddle = hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt;
+
+    let candidate = "IDLE";
+    if (isDualPose) {
+      candidate = "DUAL";
+    } else if (singleIndex || singleMiddle) {
+      // Right hand: Index -> red, Middle -> blue | Left hand: Index -> blue, Middle -> red
+      const isBlue = isLeftHand ? singleIndex : singleMiddle;
+      candidate = isBlue ? "BLUE" : "RED";
+    }
+
+    // Temporal hysteresis: require incoming pose switch to persist for >= 0.065s
+    let effectivePose = this.state;
+    if (candidate === this.state) {
+      this.poseCandidate = candidate;
+      this.poseHoldTime = 0;
+      effectivePose = candidate;
+    } else {
+      if (candidate === this.poseCandidate) {
+        this.poseHoldTime += dt;
+      } else {
+        this.poseCandidate = candidate;
+        this.poseHoldTime = dt;
+      }
+      if (this.poseHoldTime >= 0.065) {
+        effectivePose = candidate;
+        this.poseHoldTime = 0;
+      }
+    }
+
+    // 3. DUAL pose (Index + Middle strictly extended, Ring & Pinky closed) -> RED + BLUE
+    if (effectivePose === "DUAL") {
       const redTip = isLeftHand ? hand.middleTip : hand.indexTip;
       const blueTip = isLeftHand ? hand.indexTip : hand.middleTip;
 
@@ -461,7 +747,7 @@ export class GestureController {
       this.closeness = Math.max(0, Math.min(1, norm));
       this.dualTimer += dt;
 
-      if (fingerGap <= mergeThreshold && this.state === "DUAL" && this.dualTimer >= 0.28) {
+      if (isDualPose && fingerGap <= mergeThreshold && this.state === "DUAL" && this.dualTimer >= 0.28) {
         this.state = "MERGING";
         this.mergeTimer = 0;
         this.dualTimer = 0;
@@ -471,25 +757,18 @@ export class GestureController {
       return;
     }
 
-    // 4. ONLY 1 finger (Index OR Middle) extended:
-    //    - Tangan Kanan: Telunjuk = RED 🔴, Jari Tengah = BLUE 🔵
-    //    - Tangan Kiri:  Telunjuk = BLUE 🔵, Jari Tengah = RED 🔴
-    const singleIndex = hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt;
-    const singleMiddle = hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt;
-
-    if (singleIndex || singleMiddle) {
+    // 4. Single-finger RED or BLUE
+    if (effectivePose === "RED" || effectivePose === "BLUE") {
       this.dualTimer = 0;
-      const isLeftHand = hand.physicalHand === "Left";
-      const activeFinger = singleIndex ? hand.index : hand.middle;
-      const activeTip = singleIndex ? hand.indexTip : hand.middleTip;
-
-      // Determine color based on physical hand + finger:
-      // Right hand: Index -> red, Middle -> blue
-      // Left hand:  Index -> blue, Middle -> red
-      const isBlue = isLeftHand ? singleIndex : singleMiddle;
+      const isBlue = effectivePose === "BLUE";
       const type = isBlue ? "blue" : "red";
       const orb = isBlue ? this.blue : this.red;
       const other = isBlue ? this.red : this.blue;
+
+      // Match active finger cleanly even while debouncing a brief glitch
+      const useIndex = singleIndex || (!singleMiddle && (isLeftHand ? isBlue : !isBlue));
+      const activeFinger = useIndex ? hand.index : hand.middle;
+      const activeTip = useIndex ? hand.indexTip : hand.middleTip;
 
       orb.active = true;
       other.active = false;
@@ -501,7 +780,7 @@ export class GestureController {
       orb.radius = orbScale * 1.05;
       this._trackOrb(orb, activeTip.x, activeTip.y - orbScale * 0.28, dt);
       orb.hold += dt;
-      this.state = isBlue ? "BLUE" : "RED";
+      this.state = effectivePose;
 
       if (this._updateCameraAimTrigger(orb, activeFinger, hand.handScale, dt, awayAimMode)) {
         this._launchOrb(type, orb.x, orb.y, awayAimMode);
@@ -509,7 +788,7 @@ export class GestureController {
       return;
     }
 
-    // Closed fist or unrecognized pose -> clean IDLE (no accidental orbs!)
+    // Closed fist or unrecognized pose -> clean IDLE
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
@@ -527,7 +806,6 @@ export class GestureController {
     const s = this.seal;
     s.age += dt;
 
-    // Smoothly track clasped hand center if visible, otherwise stay gracefully centered
     if (hands.length >= 2) {
       const tx = (hands[0].palmCenter.x + hands[1].palmCenter.x) * 0.5;
       const ty = (hands[0].palmCenter.y + hands[1].palmCenter.y) * 0.5 - s.orbR * 0.35;
@@ -544,7 +822,6 @@ export class GestureController {
     const convergeDur = 1.25;
     const purpleChargeDur = 0.85;
 
-    // Phase 1: Giant RED (right) & Giant BLUE (left) materialize with full-screen lightning!
     if (s.phase === "summon") {
       const p = Math.min(1, s.age / summonDur);
       const ease = 1 - Math.pow(1 - p, 2.5);
@@ -569,12 +846,10 @@ export class GestureController {
       return;
     }
 
-    // Phase 2: Giant RED & BLUE automatically orbit/pull toward each other into the center!
     if (s.phase === "converge") {
       const p = Math.min(1, s.age / convergeDur);
       const pullEase = Math.pow(p, 1.55);
       const curSep = s.startSep * (1 - pullEase);
-      // Dramatic anime orbital arc as they spiral together
       const swirlAngle = p * Math.PI * 0.85;
       const offsetX = Math.cos(swirlAngle) * curSep;
       const offsetY = Math.sin(swirlAngle) * curSep * 0.42;
@@ -602,6 +877,7 @@ export class GestureController {
         this.purple.alpha = 1;
         this.purple.radius = s.orbR * 1.45;
         this.purple.charge = 0.25;
+        this.purpleFromTwoHand = true;
         s.phase = "purple";
         s.age = 0;
         this.state = "PURPLE";
@@ -610,7 +886,6 @@ export class GestureController {
       return;
     }
 
-    // Phase 3: Giant HOLLOW PURPLE charges in front of hands -> AUTO FIRES full-screen blast!
     if (s.phase === "purple") {
       const p = Math.min(1, s.age / purpleChargeDur);
       this.purple.active = true;
@@ -621,13 +896,12 @@ export class GestureController {
       this.state = "PURPLE";
 
       if (s.age >= purpleChargeDur) {
-        this._launchOrb("purple", s.cx, s.cy);
+        this._launchOrb("purple", s.cx, s.cy, false);
       }
     }
   }
 
   _updateTwoHand(dt, hands, w, h) {
-    // Once Gojo Seal auto-sequence is triggered, commit smoothly all the way to explosion!
     if (this.seal) {
       this._updateSealAuto(dt, hands, w, h);
       return;
@@ -651,7 +925,7 @@ export class GestureController {
     const getTip = (h) => (h.indexExt ? h.indexTip : h.middleExt ? h.middleTip : h.indexTip);
     const getMainFinger = (h) => (h.indexExt ? h.index : h.middle);
 
-    // 0. Detect Gojo Clasped 2-Hand Seal pose (hands brought together in front of chest/face from rest!)
+    // 0. Detect Gojo Clasped 2-Hand Seal pose
     if (h1 && h2 && this.state !== "PURPLE" && this.state !== "MERGING" && !this.wasWideDual) {
       const palmGap = dist2D(h1.palmCenter, h2.palmCenter);
       const wristGap = dist2D(h1.wrist, h2.wrist);
@@ -660,7 +934,6 @@ export class GestureController {
 
       if (handsTogether && fingersUp) {
         this.sealHoldTimer += dt;
-        // Brief 0.28s hold confirms intentional Gojo Seal pose -> launch automatic cinematic sequence!
         if (this.sealHoldTimer >= 0.28) {
           const minDim = Math.min(w, h);
           const cx = (h1.palmCenter.x + h2.palmCenter.x) * 0.5;
@@ -684,7 +957,7 @@ export class GestureController {
       this.sealHoldTimer = 0;
     }
 
-    // 1. HOLLOW PURPLE -> ONLY Purple can be launched in Mode 2 Tangan (via Open Palm or aiming at camera!)
+    // 1. HOLLOW PURPLE -> ONLY Purple can be launched in Mode 2 Tangan (front-style full-screen!)
     if (this.state === "PURPLE") {
       this.purple.active = true;
       this.purple.hold += dt;
@@ -700,9 +973,9 @@ export class GestureController {
       this.purple.radius = orbScale * (1.85 + this.purple.charge * 0.72);
 
       const anyOpenPalm = hands.some((h) => h.isOpenPalm);
-      const aimed = this._updateCameraAimTrigger(this.purple, getMainFinger(h1), avgScale, dt);
+      const aimed = this._updateCameraAimTrigger(this.purple, getMainFinger(h1), avgScale, dt, false);
       if ((anyOpenPalm || aimed) && this.purple.charge >= 0.3) {
-        this._launchOrb("purple", this.purple.x, this.purple.y);
+        this._launchOrb("purple", this.purple.x, this.purple.y, false);
       }
       return;
     }
@@ -729,13 +1002,13 @@ export class GestureController {
         this.purple.wasUp = true;
         this.purple.upLen = getMainFinger(h1).len2D || avgScale;
         this.purple.aimTimer = 0;
+        this.purpleFromTwoHand = true;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
       return;
     }
 
-    // Strict check: a closed fist (extendedCount === 0) NEVER spawns Red or Blue!
     const h1Active = h1 && (h1.indexExt || h1.middleExt);
     const h2Active = h2 && (h2.indexExt || h2.middleExt);
 
@@ -745,7 +1018,6 @@ export class GestureController {
         this.wasWideDual = true;
       }
 
-      // While user is holding hands clasped together for Seal trigger, don't prematurely trigger manual merge
       if (!this.wasWideDual && palmGap <= avgScale * 1.55) {
         this.state = "IDLE";
         return;
@@ -761,7 +1033,6 @@ export class GestureController {
       this._trackOrb(this.red, t1.x, t1.y - orbScale * 0.28, dt);
       this._trackOrb(this.blue, t2.x, t2.y - orbScale * 0.28, dt);
 
-      // Mode 2 Tangan: Red & Blue NEVER throw individually — bring hands together to merge into Purple!
       const gap = dist2D(this.red, this.blue);
       const mergeThreshold = avgScale * 0.95;
       const maxLinkGap = avgScale * 3.6;
