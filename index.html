@@ -2,8 +2,8 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gojo Satoru — Hollow Purple AR Filter Simulator</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Gojo Satoru — Hollow Purple AR Filter</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -14,47 +14,52 @@
     <!-- Main 60FPS VFX + Video Canvas -->
     <canvas id="stage"></canvas>
 
-    <!-- Top HUD -->
+    <!-- Minimal TikTok-Style Top Bar -->
     <header class="hud-top">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        <div>
-          <h1>HOLLOW PURPLE <span class="jp">虚式「茈」</span></h1>
-          <p class="subtitle">Gojo Satoru AR Filter Prototype • MediaPipe + 60FPS Canvas</p>
-        </div>
+      <!-- Compact single-line status pill -->
+      <div id="state-pill" class="state-pill state-idle">
+        <span class="state-orb"></span>
+        <span id="state-text">Angkat Telunjuk / Tengah</span>
       </div>
 
-      <div class="controls-bar">
-        <div class="mode-switch" role="group" aria-label="Mode Kontrol">
-          <button class="mode-btn active" data-mode="one-hand" title="1 Tangan: Telunjuk=Merah, Telunjuk+Tengah=Biru, Rapatkan=Ungu, Buka 5 Jari=Tembak">
-            1 Tangan
-          </button>
-          <button class="mode-btn" data-mode="two-hand" title="2 Tangan: Telunjuk Kanan=Merah, Telunjuk Kiri=Biru, Dekatkan=Ungu, Buka Telapak=Tembak">
-            2 Tangan
-          </button>
-          <button class="mode-btn" data-mode="demo" title="Tes efek tanpa kamera pakai mouse/keyboard">
-            Demo Mouse
-          </button>
-        </div>
-
-        <button id="btn-skeleton" class="icon-btn" title="Tampilkan/Sembunyikan Titik Jari">
-          🦴 Landmark
+      <!-- Right quick icon actions -->
+      <div class="quick-actions">
+        <button id="btn-flip" class="round-btn" title="Ganti Kamera Depan / Belakang" aria-label="Ganti Kamera">
+          🔄
         </button>
-        <button id="btn-sound" class="icon-btn active" title="Suara Efek">
-          🔊 Audio
+        <button id="btn-sound" class="round-btn active" title="Suara Efek" aria-label="Suara">
+          🔊
         </button>
-        <button id="btn-fire" class="action-btn" title="Tembak manual (atau tekan Spasi)">
-          ⚡ Tembak
+        <button id="btn-menu" class="round-btn" title="Pengaturan & Mode" aria-label="Pengaturan">
+          ⚙️
         </button>
-        <span id="fps-badge" class="fps-badge">-- FPS</span>
       </div>
     </header>
 
-    <!-- State Indicator Pill -->
-    <div id="state-pill" class="state-pill state-idle">
-      <span class="state-orb"></span>
-      <span id="state-text">SIAP — Angkat Jari Telunjuk</span>
-    </div>
+    <!-- Collapsible Settings Drawer (Hidden by default for clean camera view) -->
+    <aside id="settings-drawer" class="settings-drawer hidden">
+      <div class="drawer-row">
+        <span class="drawer-label">Mode Kontrol</span>
+        <div class="mode-switch" role="group" aria-label="Mode Kontrol">
+          <button class="mode-btn active" data-mode="one-hand">1 Tangan</button>
+          <button class="mode-btn" data-mode="two-hand">2 Tangan</button>
+          <button class="mode-btn" data-mode="demo">Demo</button>
+        </div>
+      </div>
+
+      <div class="drawer-row">
+        <span class="drawer-label">Tampilan</span>
+        <div class="drawer-actions">
+          <button id="btn-skeleton" class="chip-btn">🦴 Titik Jari</button>
+          <span id="cam-badge" class="chip-info">📷 Depan</span>
+          <span id="fps-badge" class="chip-info fps">-- FPS</span>
+        </div>
+      </div>
+
+      <p id="drawer-guide" class="drawer-guide">
+        Telunjuk = Merah • Tengah = Biru • Rapatkan = Ungu • Buka 5 Jari = Tembak
+      </p>
+    </aside>
 
     <!-- Startup Overlay -->
     <div id="start-overlay" class="overlay">
@@ -66,77 +71,45 @@
           <span class="orb-arrow">→</span>
           <span class="orb-mini purple"></span>
         </div>
-        <h2>Gojo Satoru Filter Simulator</h2>
+        <h2>Hollow Purple <span class="jp">虚式「茈」</span></h2>
         <p class="overlay-desc">
-          Simulasi <em>real-time</em> efek <strong>Red + Blue → Hollow Purple</strong> dengan pelacakan jari webcam (logika siap di-port ke TikTok Effect House).
+          Filter AR Gojo Satoru • Mendukung kamera depan &amp; belakang.
         </p>
 
-        <div class="guide-grid">
-          <div class="guide-item red-border">
-            <span class="step-num">1</span>
-            <div>
-              <strong>Merah (Aka 🔴)</strong>
-              <p>Angkat 1 jari (telunjuk)</p>
-            </div>
-          </div>
-          <div class="guide-item blue-border">
-            <span class="step-num">2</span>
-            <div>
-              <strong>Biru (Ao 🔵)</strong>
-              <p>Angkat jari kedua (bentuk V) atau telunjuk tangan ke-2</p>
-            </div>
-          </div>
-          <div class="guide-item purple-border">
-            <span class="step-num">3</span>
-            <div>
-              <strong>Ungu (Murasaki 🟣)</strong>
-              <p>Rapatkan kedua jari / dekatkan kedua tangan</p>
-            </div>
-          </div>
-          <div class="guide-item fire-border">
-            <span class="step-num">4</span>
-            <div>
-              <strong>Tembak! 💥</strong>
-              <p>Buka 5 jari (telapak terbuka) atau tekan <kbd>Spasi</kbd></p>
-            </div>
-          </div>
+        <div class="guide-compact">
+          <span>🔴 Telunjuk</span>
+          <span>🔵 Jari Tengah</span>
+          <span>🟣 Rapatkan</span>
+          <span>💥 Buka 5 Jari</span>
         </div>
 
         <div class="overlay-actions">
           <button id="btn-start-cam" class="primary-btn">
-            🎥 Mulai dengan Webcam
+            🎥 Mulai Kamera
           </button>
           <button id="btn-start-demo" class="secondary-btn">
-            🖱️ Coba Mode Demo (Tanpa Kamera)
+            🖱️ Mode Demo
           </button>
         </div>
         <p id="loading-status" class="loading-status"></p>
       </div>
     </div>
 
-    <!-- Bottom Gesture Steps Tracker -->
+    <!-- Minimal Bottom Bar (Single slim row + Fire button) -->
     <footer class="hud-bottom">
-      <div class="step-tracker">
-        <div class="tracker-step" id="track-red">
-          <span class="dot red"></span>
-          <span id="label-red">1. Telunjuk = Merah</span>
-        </div>
-        <div class="tracker-sep">›</div>
-        <div class="tracker-step" id="track-blue">
-          <span class="dot blue"></span>
-          <span id="label-blue">2. +Jari Tengah (V) = Biru</span>
-        </div>
-        <div class="tracker-sep">›</div>
-        <div class="tracker-step" id="track-purple">
-          <span class="dot purple"></span>
-          <span id="label-purple">3. Rapatkan = Hollow Purple</span>
-        </div>
-        <div class="tracker-sep">›</div>
-        <div class="tracker-step" id="track-fire">
-          <span class="dot fire"></span>
-          <span id="label-fire">4. Buka 5 Jari = Tembak!</span>
-        </div>
+      <div class="mini-progress" aria-label="Tahap Jurus">
+        <span class="step-dot red" id="track-red" title="Merah"></span>
+        <span class="step-line"></span>
+        <span class="step-dot blue" id="track-blue" title="Biru"></span>
+        <span class="step-line"></span>
+        <span class="step-dot purple" id="track-purple" title="Hollow Purple"></span>
+        <span class="step-line"></span>
+        <span class="step-dot fire" id="track-fire" title="Tembak"></span>
       </div>
+
+      <button id="btn-fire" class="fire-fab" title="Tembak Manual (Spasi)" aria-label="Tembak">
+        ⚡
+      </button>
     </footer>
   </div>
 

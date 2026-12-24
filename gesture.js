@@ -26,11 +26,11 @@ function lerp(a, b, t) {
  * 16: ring tip, 14: ring PIP
  * 20: pinky tip, 18: pinky PIP
  */
-function analyzeHand(landmarks, viewRect) {
-  // Exact match to mirrored cover-fit video projection
+function analyzeHand(landmarks, viewRect, mirrored = true) {
+  // Exact match to cover-fit video projection (mirrored on front cam, direct on rear cam)
   const { offsetX, offsetY, drawW, drawH } = viewRect;
   const pt = (i) => ({
-    x: offsetX + (1 - landmarks[i].x) * drawW,
+    x: offsetX + (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * drawW,
     y: offsetY + landmarks[i].y * drawH,
   });
 
@@ -158,9 +158,10 @@ export class GestureController {
     }
   }
 
-  update(dt, rawHands, w, h, viewRect) {
+  update(dt, rawHands, w, h, viewRect, mirrored = true) {
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
-    const hands = this.mode === "demo" ? [] : (rawHands || []).map((lm) => analyzeHand(lm, rect));
+    const hands =
+      this.mode === "demo" ? [] : (rawHands || []).map((lm) => analyzeHand(lm, rect, mirrored));
 
     // Cooldown after firing (still return analyzedHands for residual hand afterglow!)
     if (this.fireCooldown > 0) {

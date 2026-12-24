@@ -10,10 +10,15 @@ const startOverlay = document.getElementById("start-overlay");
 const loadingStatus = document.getElementById("loading-status");
 const btnStartCam = document.getElementById("btn-start-cam");
 const btnStartDemo = document.getElementById("btn-start-demo");
+const btnFlip = document.getElementById("btn-flip");
+const btnMenu = document.getElementById("btn-menu");
+const settingsDrawer = document.getElementById("settings-drawer");
 const btnSkeleton = document.getElementById("btn-skeleton");
 const btnSound = document.getElementById("btn-sound");
 const btnFire = document.getElementById("btn-fire");
 const fpsBadge = document.getElementById("fps-badge");
+const camBadge = document.getElementById("cam-badge");
+const drawerGuide = document.getElementById("drawer-guide");
 const statePill = document.getElementById("state-pill");
 const stateText = document.getElementById("state-text");
 const modeButtons = document.querySelectorAll(".mode-btn");
@@ -23,17 +28,17 @@ const trackBlue = document.getElementById("track-blue");
 const trackPurple = document.getElementById("track-purple");
 const trackFire = document.getElementById("track-fire");
 
-const labelRed = document.getElementById("label-red");
-const labelBlue = document.getElementById("label-blue");
-const labelPurple = document.getElementById("label-purple");
-const labelFire = document.getElementById("label-fire");
+const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 const audio = new CursedAudio();
 const vfx = new HollowPurpleVFX();
 const gesture = new GestureController();
 
 let handLandmarker = null;
+let currentStream = null;
+let facingMode = "user"; // "user" (front) | "environment" (rear)
 let cameraReady = false;
+let switchingCam = false;
 let showSkeleton = false;
 let lastVideoTime = -1;
 let latestHands = [];
@@ -54,7 +59,9 @@ gesture.onFire = (x, y) => {
 };
 
 function resizeCanvas() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // Slightly lower DPR cap on phones for smooth 45-60 FPS
+  const maxDpr = isMobile ? 1.35 : 2;
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   canvasW = window.innerWidth;
   canvasH = window.innerHeight;
   canvas.width = Math.floor(canvasW * dpr);
@@ -66,20 +73,14 @@ resizeCanvas();
 
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
-    labelRed.textContent = "1. Telunjuk = Merah";
-    labelBlue.textContent = "2. +Jari Tengah (V) = Biru";
-    labelPurple.textContent = "3. Rapatkan 2 Jari = Ungu";
-    labelFire.textContent = "4. Buka 5 Jari = Tembak!";
+    drawerGuide.textContent =
+      "Telunjuk = Merah • Tengah = Biru • Rapatkan = Ungu • Buka 5 Jari = Tembak";
   } else if (mode === "two-hand") {
-    labelRed.textContent = "1. Telunjuk Tangan 1 = Merah";
-    labelBlue.textContent = "2. Telunjuk Tangan 2 = Biru";
-    labelPurple.textContent = "3. Dekatkan Tangan = Ungu";
-    labelFire.textContent = "4. Buka Telapak = Tembak!";
+    drawerGuide.textContent =
+      "Telunjuk Tangan 1 = Merah • Tangan 2 = Biru • Dekatkan = Ungu • Buka Telapak = Tembak";
   } else {
-    labelRed.textContent = "1. Gerakkan Mouse = Merah";
-    labelBlue.textContent = "2. Klik = Muncul Biru";
-    labelPurple.textContent = "3. Klik/Tahan = Gabung Ungu";
-    labelFire.textContent = "4. Klik / Spasi = Tembak!";
+    drawerGuide.textContent =
+      "Gerakkan/Sentuh layar = Merah • Tap = Biru • Tap/Tahan = Ungu • Tap = Tembak";
   }
 }
 
@@ -93,7 +94,7 @@ function setModeUI(mode) {
 
 async function initMediaPipe() {
   if (handLandmarker) return handLandmarker;
-  loadingStatus.textContent = "Memuat model pelacakan tangan MediaPipe...";
+  loadingStatus.textContent = "Memuat pelacakan tangan...";
 
   const visionPkg = await import(
     "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs"
@@ -112,17 +113,16 @@ async function initMediaPipe() {
       baseOptions: { modelAssetPath: modelUrl, delegate: "GPU" },
       runningMode: "VIDEO",
       numHands: 2,
-      minHandDetectionConfidence: 0.55,
+      minHandDetectionConfidence: 0.52,
       minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
     });
   } catch {
-    // Fallback to CPU delegate if WebGL GPU delegate unavailable
     handLandmarker = await HandLandmarker.createFromOptions(filesetResolver, {
       baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
       runningMode: "VIDEO",
       numHands: 2,
-      minHandDetectionConfidence: 0.55,
+      minHandDetectionConfidence: 0.52,
       minHandPresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
     });
@@ -131,24 +131,73 @@ async function initMediaPipe() {
   return handLandmarker;
 }
 
-async function startCamera() {
-  audio.unlock();
-  btnStartCam.disabled = true;
-  try {
-    loadingStatus.textContent = "Meminta izin kamera...";
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
+function stopCurrentStream() {
+  if (currentStream) {
+    for (const track of currentStream.getTracks()) {
+      track.stop();
+    }
+    currentStream = null;
+  }
+  video.srcObject = null;
+  cameraReady = false;
+  latestHands = [];
+  lastVideoTime = -1;
+}
+
+async function openCameraStream(targetFacing) {
+  stopCurrentStream();
+
+  // Lighter resolution on mobile drastically speeds up MediaPipe inference
+  const videoConstraints = isMobile
+    ? {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30 },
+        facingMode: { ideal: targetFacing },
+      }
+    : {
         width: { ideal: 1280 },
         height: { ideal: 720 },
         frameRate: { ideal: 60, min: 30 },
-        facingMode: "user",
-      },
+        facingMode: { ideal: targetFacing },
+      };
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: videoConstraints,
       audio: false,
     });
-    video.srcObject = stream;
-    await video.play();
-    cameraReady = true;
+  } catch {
+    // Fallback without strict constraints if device rejects ideal facingMode
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: targetFacing },
+      audio: false,
+    });
+  }
 
+  currentStream = stream;
+  video.srcObject = stream;
+  await video.play();
+
+  // Detect actual facingMode reported by the camera track if available
+  const trackSettings = stream.getVideoTracks()[0]?.getSettings?.();
+  if (trackSettings && trackSettings.facingMode) {
+    facingMode = trackSettings.facingMode === "environment" ? "environment" : "user";
+  } else {
+    facingMode = targetFacing;
+  }
+
+  camBadge.textContent = facingMode === "environment" ? "📷 Belakang" : "📷 Depan";
+  cameraReady = true;
+}
+
+async function startCamera(targetFacing = facingMode) {
+  audio.unlock();
+  btnStartCam.disabled = true;
+  try {
+    loadingStatus.textContent = "Membuka kamera...";
+    await openCameraStream(targetFacing);
     await initMediaPipe();
     loadingStatus.textContent = "Siap!";
     startOverlay.classList.add("hidden");
@@ -156,8 +205,36 @@ async function startCamera() {
   } catch (err) {
     console.error(err);
     loadingStatus.textContent =
-      "Gagal membuka kamera (" + (err.message || err.name) + "). Kamu bisa coba Mode Demo Mouse dulu.";
+      "Gagal membuka kamera (" + (err.message || err.name) + "). Coba Mode Demo dulu.";
     btnStartCam.disabled = false;
+  }
+}
+
+async function flipCamera() {
+  if (switchingCam) return;
+  audio.unlock();
+  switchingCam = true;
+  btnFlip.disabled = true;
+
+  const nextFacing = facingMode === "user" ? "environment" : "user";
+  try {
+    if (gesture.mode === "demo") {
+      setModeUI("one-hand");
+    }
+    await openCameraStream(nextFacing);
+    await initMediaPipe();
+    gesture.reset();
+    startOverlay.classList.add("hidden");
+    if (!running) startLoop();
+  } catch (err) {
+    console.error("Gagal ganti kamera:", err);
+    // Try reverting back to previous camera if rear/front is unavailable (e.g. desktop webcam)
+    try {
+      await openCameraStream(facingMode);
+    } catch {}
+  } finally {
+    switchingCam = false;
+    btnFlip.disabled = false;
   }
 }
 
@@ -182,9 +259,8 @@ function getVideoCoverRect() {
   return { offsetX, offsetY, drawW, drawH };
 }
 
-function drawMirroredVideoCover(rect) {
+function drawVideoCover(rect, mirrored) {
   if (!cameraReady || video.readyState < 2) {
-    // Stylized dark domain background when camera is off (Demo Mode)
     const grad = ctx.createRadialGradient(
       canvasW * 0.5,
       canvasH * 0.5,
@@ -197,32 +273,15 @@ function drawMirroredVideoCover(rect) {
     grad.addColorStop(1, "#05050a");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvasW, canvasH);
-
-    // Subtle grid lines for spatial depth
-    ctx.save();
-    ctx.strokeStyle = "rgba(180, 120, 255, 0.06)";
-    ctx.lineWidth = 1;
-    const step = 48;
-    for (let x = 0; x < canvasW; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvasH);
-      ctx.stroke();
-    }
-    for (let y = 0; y < canvasH; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(canvasW, y);
-      ctx.stroke();
-    }
-    ctx.restore();
     return;
   }
 
   const { offsetX, offsetY, drawW, drawH } = rect;
   ctx.save();
-  ctx.translate(canvasW, 0);
-  ctx.scale(-1, 1);
+  if (mirrored) {
+    ctx.translate(canvasW, 0);
+    ctx.scale(-1, 1);
+  }
   ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
 
   // Hardware-accelerated chromatic RGB split ghosting right after Hollow Purple blast
@@ -275,7 +334,7 @@ function updateHUD(state) {
   lastHudState = state;
 
   statePill.className = "state-pill state-" + state.toLowerCase();
-  trackRed.classList.toggle("active", state === "RED");
+  trackRed.classList.toggle("active", state === "RED" || state === "DUAL");
   trackBlue.classList.toggle("active", state === "BLUE" || state === "DUAL");
   trackPurple.classList.toggle("active", state === "MERGING" || state === "PURPLE");
   trackFire.classList.toggle("active", state === "FIRE");
@@ -283,20 +342,22 @@ function updateHUD(state) {
   if (state === "IDLE") {
     stateText.textContent =
       gesture.mode === "two-hand"
-        ? "SIAP — Angkat Jari Tangan 1 (Merah)"
-        : "SIAP — Angkat Telunjuk (Merah) atau Jari Tengah (Biru)";
+        ? "Angkat 2 Tangan"
+        : gesture.mode === "demo"
+        ? "Sentuh Layar"
+        : "Angkat Telunjuk / Tengah";
   } else if (state === "RED") {
-    stateText.textContent = "術式反転「赫」 RED AKTIF — Tambah Jari Tengah (Biru)";
+    stateText.textContent = "RED 赫 • +Jari Tengah";
   } else if (state === "BLUE") {
-    stateText.textContent = "術式順転「蒼」 BLUE AKTIF — Tambah Telunjuk (Merah)";
+    stateText.textContent = "BLUE 蒼 • +Telunjuk";
   } else if (state === "DUAL") {
-    stateText.textContent = "RED + BLUE — Rapatkan untuk Gabung jadi UNGU!";
+    stateText.textContent = "RED + BLUE • Rapatkan!";
   } else if (state === "MERGING") {
-    stateText.textContent = "MENYATU... 虚式「茈」";
+    stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
-    stateText.textContent = "虚式「茈」 HOLLOW PURPLE — Buka 5 Jari untuk TEMBAK!";
+    stateText.textContent = "PURPLE 茈 • Buka 5 Jari!";
   } else if (state === "FIRE") {
-    stateText.textContent = "💥 KYOSHIKI: MURASAKI!!";
+    stateText.textContent = "💥 KYOSHIKI: MURASAKI";
   }
 }
 
@@ -321,6 +382,8 @@ function startLoop() {
       fpsTimer = now;
     }
 
+    const mirrored = facingMode === "user";
+
     // Run MediaPipe inference when a new video frame is available
     if (
       gesture.mode !== "demo" &&
@@ -337,7 +400,14 @@ function startLoop() {
     const videoRect = getVideoCoverRect();
 
     // Update gesture state machine
-    const { analyzedHands, state } = gesture.update(dt, latestHands, canvasW, canvasH, videoRect);
+    const { analyzedHands, state } = gesture.update(
+      dt,
+      latestHands,
+      canvasW,
+      canvasH,
+      videoRect,
+      mirrored
+    );
     updateHUD(state);
 
     // Spawn continuous VFX particles for active orbs
@@ -359,7 +429,6 @@ function startLoop() {
     // Update ambient audio levels
     audio.updateAmbient(gesture.red.alpha, gesture.blue.alpha, gesture.purple.alpha);
 
-    // Active hand anchor for post-blast residual smoke & sparks ("tangan masih panas")
     const handAnchor = analyzedHands.length
       ? analyzedHands[0].palmCenter
       : gesture.mode === "demo"
@@ -375,7 +444,7 @@ function startLoop() {
     ctx.save();
     ctx.translate(shake.x, shake.y);
 
-    drawMirroredVideoCover(videoRect);
+    drawVideoCover(videoRect, mirrored);
     vfx.drawCinematicVignette(ctx, canvasW, canvasH);
     vfx.drawAfterEffects(ctx, canvasW, canvasH, handAnchor);
     drawHandSkeleton(analyzedHands);
@@ -423,8 +492,25 @@ function startLoop() {
 }
 
 // UI Events
-btnStartCam.addEventListener("click", startCamera);
+btnStartCam.addEventListener("click", () => startCamera("user"));
 btnStartDemo.addEventListener("click", startDemoMode);
+btnFlip.addEventListener("click", flipCamera);
+
+btnMenu.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const isHidden = settingsDrawer.classList.toggle("hidden");
+  btnMenu.classList.toggle("active", !isHidden);
+});
+
+// Close settings drawer when tapping anywhere outside
+document.addEventListener("pointerdown", (e) => {
+  if (!settingsDrawer.classList.contains("hidden")) {
+    if (!settingsDrawer.contains(e.target) && e.target !== btnMenu) {
+      settingsDrawer.classList.add("hidden");
+      btnMenu.classList.remove("active");
+    }
+  }
+});
 
 modeButtons.forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -432,7 +518,7 @@ modeButtons.forEach((btn) => {
     const targetMode = btn.dataset.mode;
     setModeUI(targetMode);
     if (targetMode !== "demo" && !cameraReady) {
-      startCamera();
+      startCamera(facingMode);
     }
   });
 });
@@ -447,7 +533,7 @@ btnSound.addEventListener("click", () => {
   const next = !audio.enabled;
   audio.setEnabled(next);
   btnSound.classList.toggle("active", next);
-  btnSound.textContent = next ? "🔊 Audio" : "🔇 Mute";
+  btnSound.textContent = next ? "🔊" : "🔇";
 });
 
 btnFire.addEventListener("click", () => {
@@ -463,14 +549,17 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Mouse interactions for Demo Mode
+// Pointer interactions for Demo Mode
 canvas.addEventListener("pointermove", (e) => {
   gesture.demo.x = e.clientX;
   gesture.demo.y = e.clientY;
 });
 
-canvas.addEventListener("pointerdown", () => {
+canvas.addEventListener("pointerdown", (e) => {
+  if (gesture.mode !== "demo") return;
   audio.unlock();
+  gesture.demo.x = e.clientX;
+  gesture.demo.y = e.clientY;
   gesture.demoAdvanceClick(canvasW, canvasH);
 });
 
