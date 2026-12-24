@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=5";
-import { HollowPurpleVFX } from "./vfx.js?v=5";
-import { GestureController } from "./gesture.js?v=5";
+import { CursedAudio } from "./audio.js?v=6";
+import { HollowPurpleVFX } from "./vfx.js?v=6";
+import { GestureController } from "./gesture.js?v=6";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -83,10 +83,10 @@ resizeCanvas();
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
     drawerGuide.textContent =
-      "Telunjuk=Merah • Tengah=Biru • Buka 5 Jari / Ayun Cepat=Lempar Merah/Biru • Rapatkan=Ungu";
+      "Telunjuk=Merah • Tengah=Biru • Dorong/Ayun ke Depan atau Buka 5 Jari=Lempar • Rapatkan=Ungu";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Tangan 1=Merah • Tangan 2=Biru • Ayun/Buka Tangan=Lempar • Dekatkan=Ungu";
+      "Tangan 1=Merah • Tangan 2=Biru • Dorong ke Depan/Buka=Lempar • Dekatkan=Ungu";
   } else {
     drawerGuide.textContent =
       "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar/Tembak!";
@@ -357,15 +357,15 @@ function updateHUD(state) {
         ? "Sentuh Layar"
         : "Angkat Telunjuk / Tengah";
   } else if (state === "RED") {
-    stateText.textContent = "RED 赫 • Sentil / Buka = Lempar";
+    stateText.textContent = "RED 赫 • Dorong Depan = Lempar";
   } else if (state === "BLUE") {
-    stateText.textContent = "BLUE 蒼 • Sentil / Buka = Lempar";
+    stateText.textContent = "BLUE 蒼 • Dorong Depan = Lempar";
   } else if (state === "DUAL") {
     stateText.textContent = "RED ⚡ BLUE • Rapatkan!";
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
-    stateText.textContent = "PURPLE 茈 • Sentil / Buka!";
+    stateText.textContent = "PURPLE 茈 • Dorong Depan!";
   } else if (state === "FIRE") {
     stateText.textContent = "💥 MELUNCUR!";
   }

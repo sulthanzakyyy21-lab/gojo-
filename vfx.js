@@ -115,63 +115,47 @@ export class HollowPurpleVFX {
   }
 
   /**
-   * Launch RED, BLUE, or HOLLOW PURPLE as a flying projectile that visibly
-   * flies AWAY into the distance (shrinking in 3D perspective with energy rings & trail)
-   * and ONLY THEN detonates!
+   * Launch RED, BLUE, or HOLLOW PURPLE straight into the CENTER of the screen,
+   * growing dramatically from SMALL -> HUGE with MAPPA-style anime white light flares,
+   * and THEN detonating at center!
    */
-  triggerThrow(type, x, y, vx, vy, canvasW, canvasH) {
+  triggerThrow(type, x, y, _vx, _vy, canvasW, canvasH) {
     const isPurple = type === "purple";
     const isRed = type === "red";
-    const speed = Math.hypot(vx, vy);
-    const hasDir = speed > 110;
+    const minDim = Math.min(canvasW, canvasH);
 
-    // Aim point: fly along flick direction toward depth, or toward upper-center horizon if snapped straight ahead
-    let targetVx, targetVy;
-    if (hasDir) {
-      const launchSpeed = Math.min(1150, Math.max(460, speed * 0.72));
-      targetVx = (vx / speed) * launchSpeed;
-      targetVy = (vy / speed) * launchSpeed;
-    } else {
-      // Straight-ahead throw: pull slightly toward screen horizon center so it clearly recedes away!
-      const dx = canvasW * 0.5 - x;
-      const dy = canvasH * 0.42 - y;
-      targetVx = dx * 1.1;
-      targetVy = dy * 1.1 - 80;
-    }
-
-    this.shake = Math.max(this.shake, isPurple ? 12 : 8);
-    this.flash = isPurple ? 0.25 : 0.16;
-    this.flashColor = isPurple ? "#d98cff" : isRed ? "#ff4d73" : "#40d4ff";
+    this.shake = Math.max(this.shake, isPurple ? 10 : 7);
+    this.flash = isPurple ? 0.22 : 0.14;
+    this.flashColor = "#ffffff";
 
     this.projectiles.push({
       type,
+      startX: x,
+      startY: y,
+      targetX: canvasW * 0.5,
+      targetY: canvasH * 0.48,
       x,
       y,
-      vx: targetVx,
-      vy: targetVy,
       age: 0,
-      flyDuration: isPurple ? 0.64 : 0.56,
-      startRadius: isPurple ? 56 : 34,
-      radius: isPurple ? 56 : 34,
+      flyDuration: isPurple ? 0.62 : 0.52,
+      startRadius: isPurple ? 28 : 18,
+      endRadius: isPurple ? minDim * 0.42 : minDim * 0.28,
+      radius: isPurple ? 28 : 18,
       ringTimer: 0,
       trail: [{ x, y }],
       canvasW,
       canvasH,
     });
 
-    // Crisp launch-snap ring right at fingertip release point
+    // Crisp white-tinted anime launch ring at finger release
     this.shockwaves.push({
       x,
       y,
-      r: 10,
-      maxR: isPurple ? 180 : 120,
+      r: 8,
+      maxR: isPurple ? 170 : 120,
       speed: 680,
-      color: isPurple
-        ? "rgba(215, 130, 255, 0.95)"
-        : isRed
-        ? "rgba(255, 70, 105, 0.95)"
-        : "rgba(40, 210, 255, 0.95)",
-      lineWidth: 4,
+      color: "rgba(255, 255, 255, 0.9)",
+      lineWidth: 3.5,
     });
   }
 
@@ -557,66 +541,53 @@ export class HollowPurpleVFX {
     const effectiveVignette = Math.max(targetVignette, afterVignette);
     this.vignetteLevel += (effectiveVignette - this.vignetteLevel) * Math.min(1, dt * 6);
 
-    // Update thrown Red / Blue / Purple projectiles flying AWAY into the distance
+    // Update thrown Red / Blue / Purple projectiles rushing STRAIGHT TO CENTER (small -> BIG!)
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
       pr.age += dt;
-      const progress = Math.min(1, pr.age / pr.flyDuration);
+      const p = Math.min(1, pr.age / pr.flyDuration);
 
-      // Perspective deceleration + shrinking radius as the orb travels farther away!
-      const dragPow = Math.pow(0.965, dt * 60);
-      pr.vx *= dragPow;
-      pr.vy *= dragPow;
-      pr.x += pr.vx * dt;
-      pr.y += pr.vy * dt;
+      // Smooth center-locked trajectory (eases cleanly into exact screen center)
+      const moveEase = 1 - Math.pow(1 - p, 2.2);
+      pr.x = pr.startX + (pr.targetX - pr.startX) * moveEase;
+      pr.y = pr.startY + (pr.targetY - pr.startY) * moveEase;
 
-      // Shrink smoothly from 1.0 -> 0.34 for unmistakable "lempar menjauh" depth!
-      const depthScale = 1 - progress * 0.66;
-      pr.radius = Math.max(10, pr.startRadius * depthScale);
+      // Dramatic anime perspective growth: SMALL -> HUGE rushing toward viewer!
+      const sizeEase = Math.pow(p, 1.85);
+      pr.radius = pr.startRadius + (pr.endRadius - pr.startRadius) * sizeEase;
+      pr.progress = p;
 
-      // Record glowing flight comet trail
+      // Record glowing flight trail
       pr.trail.push({ x: pr.x, y: pr.y, r: pr.radius });
-      if (pr.trail.length > 14) pr.trail.shift();
+      if (pr.trail.length > 12) pr.trail.shift();
 
-      // Periodic depth rings left behind in mid-air to sell forward distance travel
+      // Subtle expanding anime white-tinted air-pressure rings as it rushes forward
       pr.ringTimer += dt;
       if (pr.ringTimer >= 0.085) {
         pr.ringTimer = 0;
         const ringCol =
           pr.type === "purple"
-            ? "rgba(205, 120, 255, 0.72)"
+            ? "rgba(235, 195, 255, 0.8)"
             : pr.type === "red"
-            ? "rgba(255, 75, 110, 0.72)"
-            : "rgba(50, 215, 255, 0.72)";
+            ? "rgba(255, 165, 185, 0.8)"
+            : "rgba(175, 240, 255, 0.8)";
         this.shockwaves.push({
           x: pr.x,
           y: pr.y,
-          r: pr.radius * 0.7,
-          maxR: pr.radius * 2.5,
-          speed: 240,
+          r: pr.radius * 0.72,
+          maxR: pr.radius * 2.1,
+          speed: 320,
           color: ringCol,
           lineWidth: 2.5,
         });
       }
 
-      // Trail particles while flying
       if (pr.type === "red") {
-        this.spawnRedParticles(pr.x, pr.y, pr.radius * 0.85, 1);
+        this.spawnRedParticles(pr.x, pr.y, pr.radius * 0.75, 1);
       } else if (pr.type === "blue") {
-        this.spawnBlueParticles(pr.x, pr.y, pr.radius * 0.85, 1);
+        this.spawnBlueParticles(pr.x, pr.y, pr.radius * 0.75, 1);
       } else {
-        this.spawnPurpleParticles(pr.x, pr.y, pr.radius * 0.9, 1);
-      }
-
-      // Soft-clamp within screen margins so detonation always stays visible on screen!
-      const margin = 52;
-      if (pr.x < margin || pr.x > pr.canvasW - margin) {
-        pr.x = Math.max(margin, Math.min(pr.canvasW - margin, pr.x));
-        pr.vx *= 0.25;
-      }
-      if (pr.y < margin || pr.y > pr.canvasH - margin) {
-        pr.y = Math.max(margin, Math.min(pr.canvasH - margin, pr.y));
-        pr.vy *= 0.25;
+        this.spawnPurpleParticles(pr.x, pr.y, pr.radius * 0.8, 1);
       }
 
       if (pr.age >= pr.flyDuration) {
@@ -874,9 +845,59 @@ export class HollowPurpleVFX {
     }
   }
 
+  /**
+   * Subtle MAPPA-style anime white star-flare & anamorphic white core sheen!
+   */
+  _drawAnimeWhiteFlare(ctx, x, y, radius, intensity = 1) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+
+    // 1. Crisp pure-white inner hot core bloom
+    ctx.globalAlpha = 0.85 * intensity;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.46, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Subtle white outer halo ring
+    ctx.globalAlpha = 0.52 * intensity;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = Math.max(1.5, radius * 0.06);
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.88, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 3. Razor-sharp horizontal + vertical anime 4-point white light flare (tapered diamond rays)
+    const drawRay = (len, thick, angle) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.moveTo(-len, 0);
+      ctx.quadraticCurveTo(0, -thick, len, 0);
+      ctx.quadraticCurveTo(0, thick, -len, 0);
+      ctx.closePath();
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.restore();
+    };
+
+    ctx.globalAlpha = 0.78 * intensity;
+    drawRay(radius * 2.55, Math.max(2, radius * 0.095), 0); // Wide horizontal anime lens gleam
+    ctx.globalAlpha = 0.58 * intensity;
+    drawRay(radius * 1.45, Math.max(1.5, radius * 0.075), Math.PI * 0.5); // Vertical cross-glint
+    ctx.globalAlpha = 0.34 * intensity;
+    drawRay(radius * 1.1, Math.max(1.2, radius * 0.045), Math.PI * 0.25); // Subtle diagonal glint
+    drawRay(radius * 1.1, Math.max(1.2, radius * 0.045), -Math.PI * 0.25);
+
+    ctx.restore();
+  }
+
   drawProjectiles(ctx) {
     for (const pr of this.projectiles) {
-      // Glowing tapered comet trail showing flying-away trajectory
+      const p = pr.progress || 0;
+
+      // Glowing trail connecting launch finger -> rushing center orb
       if (pr.trail.length > 2) {
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
@@ -887,22 +908,27 @@ export class HollowPurpleVFX {
           const p0 = pr.trail[i - 1];
           const p1 = pr.trail[i];
           const frac = i / pr.trail.length;
-          ctx.globalAlpha = frac * 0.55;
+          ctx.globalAlpha = frac * 0.42;
           ctx.strokeStyle = trailCol;
-          ctx.lineWidth = Math.max(2, pr.radius * 1.15 * frac);
+          ctx.lineWidth = Math.max(2, pr.radius * 0.85 * frac);
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
           ctx.lineTo(p1.x, p1.y);
           ctx.stroke();
 
-          ctx.globalAlpha = frac * 0.75;
+          ctx.globalAlpha = frac * 0.65;
           ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = Math.max(1, pr.radius * 0.38 * frac);
+          ctx.lineWidth = Math.max(1, pr.radius * 0.28 * frac);
           ctx.stroke();
         }
         ctx.restore();
       }
+
+      // Main growing energy sphere
       this.drawOrb(ctx, pr.x, pr.y, pr.radius, pr.type, 1);
+
+      // Signature anime white light flare (intensifies as orb grows toward camera center!)
+      this._drawAnimeWhiteFlare(ctx, pr.x, pr.y, pr.radius, 0.55 + p * 0.55);
     }
   }
 
