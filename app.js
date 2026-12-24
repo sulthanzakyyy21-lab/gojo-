@@ -1,6 +1,6 @@
-import { CursedAudio } from "./audio.js?v=7";
-import { HollowPurpleVFX } from "./vfx.js?v=7";
-import { GestureController } from "./gesture.js?v=7";
+import { CursedAudio } from "./audio.js?v=8";
+import { HollowPurpleVFX } from "./vfx.js?v=8";
+import { GestureController } from "./gesture.js?v=8";
 
 const video = document.getElementById("webcam");
 const canvas = document.getElementById("stage");
@@ -68,8 +68,8 @@ vfx.onProjectileDetonate = (type) => {
 };
 
 function resizeCanvas() {
-  // On mobile, dpr=1 cuts GPU pixel fill work by 4x over a 640x480 camera for locked 50-60 FPS
-  const maxDpr = isMobile ? 1 : 2;
+  // Keep canvas fill light on both phones (1x) and laptops (max 1.25x) for locked 50-60 FPS
+  const maxDpr = isMobile ? 1 : 1.25;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   canvasW = window.innerWidth;
   canvasH = window.innerHeight;
@@ -83,10 +83,10 @@ resizeCanvas();
 function updateModeLabels(mode) {
   if (mode === "one-hand") {
     drawerGuide.textContent =
-      "Telunjuk=Merah • Tengah=Biru • Dorong ke Depan=Lempar Merah/Biru/Ungu • Rapatkan=Ungu";
+      "Jari ke Atas=Tahan • Arahkan ke Kamera=Lempar Merah/Biru • Rapatkan=Ungu • Buka 5 Jari/Bidik=Tembak Ungu";
   } else if (mode === "two-hand") {
     drawerGuide.textContent =
-      "Tangan 1=Merah • Tangan 2=Biru (Terkunci) • Dekatkan=Ungu • Dorong Depan=Tembak Ungu!";
+      "Tangan 1=Merah • Tangan 2=Biru (Terkunci) • Dekatkan=Ungu • Buka/Bidik=Tembak Ungu!";
   } else {
     drawerGuide.textContent =
       "Tap=Ganti Merah/Biru/Dual • Tahan=Ungu • Tombol ⚡=Lempar Penuh Layar!";
@@ -156,10 +156,12 @@ function stopCurrentStream() {
 async function openCameraStream(targetFacing) {
   stopCurrentStream();
 
-  // Lighter resolution on mobile drastically speeds up MediaPipe inference
-  const baseVideo = isMobile
-    ? { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }
-    : { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 30 } };
+  // Balanced 640x480 camera feed dramatically boosts MediaPipe FPS on both phones and laptops
+  const baseVideo = {
+    width: { ideal: 640 },
+    height: { ideal: 480 },
+    frameRate: { ideal: 30 },
+  };
 
   let stream;
   try {
@@ -358,16 +360,20 @@ function updateHUD(state) {
         : "Angkat Telunjuk / Tengah";
   } else if (state === "RED") {
     stateText.textContent =
-      gesture.mode === "two-hand" ? "RED 赫 • Angkat Tangan 2 (Biru)" : "RED 赫 • Dorong Depan = Lempar";
+      gesture.mode === "two-hand"
+        ? "RED 赫 • Angkat Tangan 2 (Biru)"
+        : "RED 赫 • Arahkan ke Kamera = Lempar";
   } else if (state === "BLUE") {
     stateText.textContent =
-      gesture.mode === "two-hand" ? "BLUE 蒼 • Angkat Tangan 2 (Merah)" : "BLUE 蒼 • Dorong Depan = Lempar";
+      gesture.mode === "two-hand"
+        ? "BLUE 蒼 • Angkat Tangan 2 (Merah)"
+        : "BLUE 蒼 • Arahkan ke Kamera = Lempar";
   } else if (state === "DUAL") {
     stateText.textContent = "RED ⚡ BLUE • Dekatkan / Rapatkan!";
   } else if (state === "MERGING") {
     stateText.textContent = "Menyatu 虚式「茈」";
   } else if (state === "PURPLE") {
-    stateText.textContent = "PURPLE 茈 • Dorong Depan!";
+    stateText.textContent = "PURPLE 茈 • Bidik / Buka 5 Jari!";
   } else if (state === "FIRE") {
     stateText.textContent = "💥 MELUNCUR!";
   }
@@ -396,8 +402,8 @@ function startLoop() {
 
     const mirrored = facingMode === "user";
 
-    // Run MediaPipe inference (~30Hz on mobile for pinpoint flick accuracy without stalling 60FPS render)
-    const detectInterval = isMobile ? 32 : 0;
+    // Run MediaPipe inference at ~30Hz on both mobile & laptop so 60FPS Canvas rendering stays buttery smooth!
+    const detectInterval = 32;
     if (
       gesture.mode !== "demo" &&
       cameraReady &&

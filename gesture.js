@@ -1,9 +1,12 @@
 /**
- * Precision Gesture & Snap-Flick ("Nyentil") Controller for Gojo Satoru.
- * Features:
- *  - Adaptive velocity-aware smoothing (rock-steady when still, zero-lag when moving)
- *  - Raw 3-frame fingertip history + relative wrist-snap detector for crisp "nyentil" / flick throws
- *  - ALL three techniques (RED 🔴, BLUE 🔵, HOLLOW PURPLE 🟣) launch & fly AWAY before detonating!
+ * Precision Gesture Controller v8 for Gojo Satoru.
+ * Key improvements:
+ *  - Strict curl-proof finger extension check (2D joint straightness + distance ratio)
+ *    so raising ONLY 1 finger NEVER falsely spawns Blue/Red on curled fingers!
+ *  - Gambar 1 (pointing UP) = charge/pose, wave freely with ZERO accidental throws!
+ *  - Gambar 2 (pointing STRAIGHT AT CAMERA) = auto-detects 2D foreshortening + 3D Z forward
+ *    for ~0.13s -> launches RED / BLUE (Mode 1 Tangan) or HOLLOW PURPLE (Mode 1 & 2 Tangan)!
+ *  - Mode 2 Tangan: RED & BLUE stay 100% locked (only HOLLOW PURPLE launches).
  */
 
 function dist2D(a, b) {
@@ -14,63 +17,127 @@ function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
+/**
+ * Computes cosine of angle between MCP->PIP and PIP->TIP in 2D.
+ * Straight extended finger -> near +1.0 (> 0.55).
+ * Curled finger in a fist -> bends back (< 0.35, often negative).
+ */
+function fingerStraightness(mcp, pip, tip) {
+  const v1x = pip.x - mcp.x;
+  const v1y = pip.y - mcp.y;
+  const v2x = tip.x - pip.x;
+  const v2y = tip.y - pip.y;
+  const l1 = Math.hypot(v1x, v1y);
+  const l2 = Math.hypot(v2x, v2y);
+  if (l1 < 2 || l2 < 2) return 0;
+  return (v1x * v2x + v1y * v2y) / (l1 * l2);
+}
+
 function analyzeHand(landmarks, viewRect, mirrored = true) {
   const { offsetX, offsetY, drawW, drawH } = viewRect;
   const pt = (i) => ({
     x: offsetX + (mirrored ? 1 - landmarks[i].x : landmarks[i].x) * drawW,
     y: offsetY + landmarks[i].y * drawH,
+    z: landmarks[i].z || 0,
   });
 
-  const wrist = pt(0);
-  const indexMcp = pt(5);
-  const pinkyMcp = pt(17);
-  const handScale = Math.max(28, dist2D(wrist, pt(9)));
+  const lm = landmarks.map((_, idx) => pt(idx));
+  const wrist = lm[0];
+  const indexMcp = lm[5];
+  const middleMcp = lm[9];
+  const pinkyMcp = lm[17];
+  const handScale = Math.max(28, dist2D(wrist, middleMcp));
 
-  const isExtended = (tipIdx, pipIdx, margin = 1.08) => {
-    const dTip = dist2D(wrist, pt(tipIdx));
-    const dPip = dist2D(wrist, pt(pipIdx));
-    return dTip > dPip * margin;
+  /**
+   * Strict finger extension check:
+   * Requires BOTH tip noticeably farther from wrist than PIP/MCP
+   * AND finger segments actually straight (rejects loosely curled fingers in a fist!),
+   * OR pointing directly forward at the camera (strong 3D Z forward + tip above/near MCP).
+   */
+  const checkFinger = (mcpIdx, pipIdx, dipIdx, tipIdx) => {
+    const mcp = lm[mcpIdx];
+    const pip = lm[pipIdx];
+    const tip = lm[tipIdx];
+
+    const dTip = dist2D(wrist, tip);
+    const dPip = dist2D(wrist, pip);
+    const dMcp = dist2D(wrist, mcp);
+    const len2D = dist2D(mcp, tip);
+    const straight = fingerStraightness(mcp, pip, tip);
+    const zForward = mcp.z - tip.z; // Positive when pointing toward camera!
+    const wristZForward = wrist.z - tip.z;
+
+    // Case 1: Clearly extended upright / angled (Gambar 1)
+    const clearlyExtended =
+      dTip > dPip * 1.2 &&
+      dTip > dMcp * 1.42 &&
+      len2D > handScale * 0.56 &&
+      straight > 0.5;
+
+    // Case 2: Pointing straight at the camera lens (Gambar 2 — foreshortened in 2D, forward in 3D Z!)
+    const pointingAtCamera =
+      (zForward >= 0.048 || wristZForward >= 0.088) &&
+      dTip > dMcp * 1.02 &&
+      tip.y < mcp.y + handScale * 0.16 &&
+      len2D < handScale * 0.92;
+
+    return {
+      extended: clearlyExtended || pointingAtCamera,
+      upright: clearlyExtended && !pointingAtCamera,
+      pointingAtCamera,
+      len2D,
+      zForward,
+      straight,
+      tip,
+      mcp,
+    };
   };
 
-  const thumbExt = dist2D(pt(4), pinkyMcp) > dist2D(pt(3), pinkyMcp) * 1.12;
-  const indexExt = isExtended(8, 6, 1.08);
-  const middleExt = isExtended(12, 10, 1.08);
-  const ringExt = isExtended(16, 14, 1.1);
-  const pinkyExt = isExtended(20, 18, 1.1);
+  const thumbExt = dist2D(lm[4], pinkyMcp) > dist2D(lm[3], pinkyMcp) * 1.18;
+  const index = checkFinger(5, 6, 7, 8);
+  const middle = checkFinger(9, 10, 11, 12);
+  const ring = checkFinger(13, 14, 15, 16);
+  const pinky = checkFinger(17, 18, 19, 20);
+
+  // Extra anti-bleed guard: if index is tall & straight while middle is much shorter/bent -> reject middle false positive
+  let indexExt = index.extended;
+  let middleExt = middle.extended;
+  if (index.upright && middleExt && !middle.pointingAtCamera && middle.len2D < index.len2D * 0.62) {
+    middleExt = false;
+  }
+  if (middle.upright && indexExt && !index.pointingAtCamera && index.len2D < middle.len2D * 0.62) {
+    indexExt = false;
+  }
 
   const extendedCount =
     (thumbExt ? 1 : 0) +
     (indexExt ? 1 : 0) +
     (middleExt ? 1 : 0) +
-    (ringExt ? 1 : 0) +
-    (pinkyExt ? 1 : 0);
+    (ring.extended ? 1 : 0) +
+    (pinky.extended ? 1 : 0);
 
-  const indexTip = pt(8);
-  const middleTip = pt(12);
-  const indexZ = landmarks[8].z || 0;
-  const middleZ = landmarks[12].z || 0;
-  const wristZ = landmarks[0].z || 0;
   const palmCenter = {
     x: (wrist.x + indexMcp.x + pinkyMcp.x) / 3,
     y: (wrist.y + indexMcp.y + pinkyMcp.y) / 3,
   };
 
   return {
-    landmarks: landmarks.map((_, idx) => pt(idx)),
+    landmarks: lm,
     wrist,
     handScale,
-    indexZ,
-    middleZ,
-    wristZ,
     thumbExt,
+    index,
+    middle,
+    ring,
+    pinky,
     indexExt,
     middleExt,
-    ringExt,
-    pinkyExt,
+    ringExt: ring.extended,
+    pinkyExt: pinky.extended,
     extendedCount,
-    isOpenPalm: extendedCount >= 4 && indexExt && middleExt && ringExt && pinkyExt,
-    indexTip,
-    middleTip,
+    isOpenPalm: extendedCount >= 4 && indexExt && middleExt && ring.extended && pinky.extended,
+    indexTip: lm[8],
+    middleTip: lm[12],
     palmCenter,
   };
 }
@@ -80,13 +147,13 @@ function makeOrb(radius) {
     active: false,
     x: 0,
     y: 0,
-    vx: 0,
-    vy: 0,
     alpha: 0,
     radius,
     hold: 0,
     charge: 0,
-    depthHist: [], // Tracks { scale, z, t } ONLY for forward thrust toward camera!
+    wasUp: false, // True once user held finger upright (Gambar 1)
+    upLen: 0, // Baseline upright finger 2D length (auto-calibrated per user!)
+    aimTimer: 0, // How long finger has been aimed at camera (Gambar 2)
   };
 }
 
@@ -99,14 +166,11 @@ export class GestureController {
     this.blue = makeOrb(26);
     this.purple = makeOrb(52);
 
-    this.clock = 0;
     this.closeness = 0;
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
     this.lostHandTimer = 0;
-    this.lastSingleType = null;
-    this.lastSingleTimer = 0;
 
     // Demo mouse state
     this.demo = {
@@ -117,7 +181,6 @@ export class GestureController {
       separation: 130,
     };
 
-    // Callbacks
     this.onMerge = null;
     this.onThrow = null; // (type: "red" | "blue" | "purple", x, y, vx, vy)
   }
@@ -133,18 +196,18 @@ export class GestureController {
       orb.active = false;
       orb.hold = 0;
       orb.charge = 0;
-      orb.depthHist.length = 0;
+      orb.wasUp = false;
+      orb.upLen = 0;
+      orb.aimTimer = 0;
     }
     this.closeness = 0;
     this.mergeTimer = 0;
     this.dualTimer = 0;
     this.fireCooldown = 0;
-    this.lastSingleType = null;
-    this.lastSingleTimer = 0;
   }
 
   manualFire(w, h) {
-    // In 2-hand mode, ONLY Hollow Purple can be launched (Red & Blue stay locked!)
+    // Mode 2 Tangan: Red & Blue stay locked — ONLY Hollow Purple can be launched!
     if (this.mode === "two-hand") {
       if (this.state === "PURPLE" && this.purple.alpha > 0.15) {
         this._launchOrb("purple", this.purple.x, this.purple.y);
@@ -173,42 +236,32 @@ export class GestureController {
     this._launchOrb("purple", fx, fy);
   }
 
-  _launchOrb(type, x, y, vx = 0, vy = 0) {
+  _launchOrb(type, x, y) {
     if (this.fireCooldown > 0.08) return;
     const isPurple = type === "purple";
     this.state = "FIRE";
-    this.fireCooldown = isPurple ? 1.35 : 0.72;
+    this.fireCooldown = isPurple ? 1.45 : 0.95;
 
-    this.red.active = false;
-    this.blue.active = false;
-    this.purple.active = false;
-    this.red.hold = 0;
-    this.blue.hold = 0;
-    this.purple.charge = 0;
-    this.red.depthHist.length = 0;
-    this.blue.depthHist.length = 0;
-    this.purple.depthHist.length = 0;
-
+    for (const orb of [this.red, this.blue, this.purple]) {
+      orb.active = false;
+      orb.hold = 0;
+      orb.charge = 0;
+      orb.wasUp = false;
+      orb.upLen = 0;
+      orb.aimTimer = 0;
+    }
     if (type === "red") this.red.alpha = 0;
     if (type === "blue") this.blue.alpha = 0;
     if (type === "purple") this.purple.alpha = 0;
 
     this.closeness = 0;
-    this.lastSingleType = null;
-    this.lastSingleTimer = 0;
-
     if (this.onThrow) this.onThrow(type, x, y, 0, 0);
   }
 
-  /**
-   * Adaptive precision tracker + forward-depth recorder.
-   * Waving left/right/up/down NEVER triggers a throw — ONLY thrusting/pushing FORWARD toward the camera!
-   */
-  _trackOrb(orb, tx, ty, handScale, tipZ, dt) {
+  _trackOrb(orb, tx, ty, dt) {
     if (orb.alpha < 0.05) {
       orb.x = tx;
       orb.y = ty;
-      orb.depthHist.length = 0;
     } else {
       const move = Math.hypot(tx - orb.x, ty - orb.y);
       const speed = Math.min(40, 18 + move * 0.65);
@@ -216,59 +269,41 @@ export class GestureController {
       orb.x = lerp(orb.x, tx, k);
       orb.y = lerp(orb.y, ty, k);
     }
-
-    if (!handScale) return;
-    const now = this.clock;
-    const last = orb.depthHist[orb.depthHist.length - 1];
-    if (!last || now - last.t >= 0.025) {
-      orb.depthHist.push({ scale: handScale, z: tipZ || 0, x: tx, y: ty, t: now });
-      // Keep ~180ms history window
-      while (orb.depthHist.length > 2 && now - orb.depthHist[0].t > 0.18) {
-        orb.depthHist.shift();
-      }
-    }
   }
 
   /**
-   * Detects ONLY a forward thrust/push toward the camera ("ayun ke depan"):
-   *  - Hand apparent size (handScale) rapidly grows >= +18% in <= 180ms (coming closer to camera)
-   *  - AND/OR MediaPipe 3D tip Z suddenly pushes forward (deltaZ <= -0.055) while NOT mostly waving sideways!
-   * Waving side-to-side or up-down keeps handScale constant -> ZERO accidental throws!
+   * Checks the Gambar 1 (upright) -> Gambar 2 (pointing straight at camera) transition!
+   *  - While pointing UP (Gambar 1): calibrates orb.upLen and NEVER triggers even when waved fast!
+   *  - When angled straight at the camera lens (Gambar 2): 2D length foreshortens + 3D Z pushes forward ->
+   *    holds for 0.13s to confirm -> returns true to launch!
    */
-  _checkForwardThrust(orb, minHold = 0.28) {
-    if (orb.hold < minHold || orb.depthHist.length < 3) return false;
-    const oldest = orb.depthHist[0];
-    const newest = orb.depthHist[orb.depthHist.length - 1];
-    const span = newest.t - oldest.t;
-    if (span < 0.04) return false;
+  _updateCameraAimTrigger(orb, finger, handScale, dt) {
+    if (finger.upright) {
+      orb.wasUp = true;
+      orb.upLen = orb.upLen ? lerp(orb.upLen, finger.len2D, 0.25) : finger.len2D;
+      orb.aimTimer = Math.max(0, orb.aimTimer - dt * 2.5);
+      return false;
+    }
 
-    const scaleRatio = newest.scale / Math.max(20, oldest.scale);
-    const zForwardDrop = oldest.z - newest.z; // positive when moving CLOSER to camera
-    const lateralMove = Math.hypot(newest.x - oldest.x, newest.y - oldest.y);
+    const baselineLen = orb.upLen || handScale * 1.05;
+    const foreshortened = finger.len2D < baselineLen * 0.78;
+    const aimedForward = finger.pointingAtCamera && (foreshortened || finger.zForward >= 0.062);
 
-    // Reject pure fast sideways/vertical waving if hand is barely moving closer
-    const isSidewaysWave = lateralMove > newest.scale * 1.45 && scaleRatio < 1.24;
-    if (isSidewaysWave) return false;
-
-    // 1. Clear hand/finger looming toward camera (+18% scale growth in <180ms)
-    if (scaleRatio >= 1.18) return true;
-
-    // 2. Crisp forward finger snap/thrust in 3D Z + slight scale increase
-    if (zForwardDrop >= 0.055 && scaleRatio >= 1.07) return true;
-
+    if (orb.wasUp && orb.hold >= 0.25 && aimedForward) {
+      orb.aimTimer += dt;
+      if (orb.aimTimer >= 0.13) {
+        return true;
+      }
+    } else {
+      orb.aimTimer = Math.max(0, orb.aimTimer - dt * 2);
+    }
     return false;
   }
 
   update(dt, rawHands, w, h, viewRect, mirrored = true) {
-    this.clock += dt;
     const rect = viewRect || { offsetX: 0, offsetY: 0, drawW: w, drawH: h };
     const hands =
       this.mode === "demo" ? [] : (rawHands || []).map((lm) => analyzeHand(lm, rect, mirrored));
-
-    if (this.lastSingleTimer > 0) {
-      this.lastSingleTimer = Math.max(0, this.lastSingleTimer - dt);
-      if (this.lastSingleTimer === 0) this.lastSingleType = null;
-    }
 
     if (this.fireCooldown > 0) {
       this.fireCooldown -= dt;
@@ -300,31 +335,25 @@ export class GestureController {
     if (!hand) {
       this.lostHandTimer += dt;
       if (this.lostHandTimer > 0.35) {
-        this.red.active = false;
-        this.blue.active = false;
-        this.purple.active = false;
-        this.red.hold = 0;
-        this.blue.hold = 0;
-        this.purple.hold = 0;
-        this.purple.charge = 0;
-        this.closeness = 0;
-        this.state = "IDLE";
+        this.reset();
       }
       return;
     }
     this.lostHandTimer = 0;
 
     const fingerGap = dist2D(hand.indexTip, hand.middleTip);
-    const mergeThreshold = hand.handScale * 0.42;
+    const mergeThreshold = hand.handScale * 0.44;
     const spreadThreshold = hand.handScale * 0.56;
     const orbScale = Math.max(20, Math.min(44, hand.handScale * 0.24));
 
-    // 1. HOLLOW PURPLE active -> forward thrust ("ayun ke depan") OR open palm launches straight to center!
+    // 1. HOLLOW PURPLE active -> Buka 5 Jari ATAU arahkan 2 jari menghadap kamera (Gambar 2)!
     if (this.state === "PURPLE") {
       if (hand.extendedCount === 0) {
         this.purple.active = false;
         this.purple.charge = 0;
         this.purple.hold = 0;
+        this.purple.wasUp = false;
+        this.purple.aimTimer = 0;
         this.state = "IDLE";
         return;
       }
@@ -334,15 +363,14 @@ export class GestureController {
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.45);
       const anchorX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
       const anchorY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.45;
-      const avgZ = (hand.indexZ + hand.middleZ) * 0.5;
-      this._trackOrb(this.purple, anchorX, anchorY, hand.handScale, avgZ, dt);
+      this._trackOrb(this.purple, anchorX, anchorY, dt);
       this.purple.radius = orbScale * (1.75 + this.purple.charge * 0.65);
 
-      if (this._checkForwardThrust(this.purple, 0.3)) {
-        this._launchOrb("purple", this.purple.x, this.purple.y);
-        return;
-      }
-      if (hand.isOpenPalm && this.purple.charge >= 0.3) {
+      // Launch Purple via Open Palm OR pointing fingers straight at camera!
+      const aimed =
+        this._updateCameraAimTrigger(this.purple, hand.index, hand.handScale, dt) ||
+        (hand.index.pointingAtCamera && hand.middle.pointingAtCamera && this.purple.hold >= 0.35);
+      if ((hand.isOpenPalm || aimed) && this.purple.charge >= 0.3) {
         this._launchOrb("purple", this.purple.x, this.purple.y);
       }
       return;
@@ -353,8 +381,8 @@ export class GestureController {
       this.mergeTimer += dt;
       const midX = (hand.indexTip.x + hand.middleTip.x) * 0.5;
       const midY = (hand.indexTip.y + hand.middleTip.y) * 0.5 - orbScale * 0.4;
-      this._trackOrb(this.red, midX, midY, hand.handScale, hand.indexZ, dt);
-      this._trackOrb(this.blue, midX, midY, hand.handScale, hand.middleZ, dt);
+      this._trackOrb(this.red, midX, midY, dt);
+      this._trackOrb(this.blue, midX, midY, dt);
       this.closeness = 1;
 
       if (this.mergeTimer >= 0.2) {
@@ -366,32 +394,24 @@ export class GestureController {
         this.purple.alpha = 1;
         this.purple.hold = 0;
         this.purple.charge = 0.22;
-        this.purple.depthHist.length = 0;
+        this.purple.wasUp = true;
+        this.purple.upLen = hand.index.len2D || hand.handScale;
+        this.purple.aimTimer = 0;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
       return;
     }
 
-    // 3. Open Palm right after holding RED or BLUE -> launch straight to center!
-    if (hand.isOpenPalm && this.lastSingleType && this.lastSingleTimer > 0) {
-      const type = this.lastSingleType;
-      const orb = type === "red" ? this.red : this.blue;
-      this._launchOrb(type, orb.x || hand.palmCenter.x, orb.y || hand.palmCenter.y);
-      return;
-    }
-
-    // 4. 2 fingers (Index + Middle) extended -> RED + BLUE (with full-range lightning!)
+    // 3. 2 fingers (Index + Middle strictly extended, Ring & Pinky closed) -> RED + BLUE
     if (hand.indexExt && hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
-      this.lastSingleType = null;
-      this.lastSingleTimer = 0;
       this.red.active = true;
       this.blue.active = true;
       this.red.radius = orbScale;
       this.blue.radius = orbScale;
 
-      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, hand.handScale, hand.indexZ, dt);
-      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, hand.handScale, hand.middleZ, dt);
+      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, dt);
+      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, dt);
 
       const norm = 1 - (fingerGap - mergeThreshold) / Math.max(15, spreadThreshold * 1.4 - mergeThreshold);
       this.closeness = Math.max(0, Math.min(1, norm));
@@ -407,59 +427,58 @@ export class GestureController {
       return;
     }
 
-    // 5. Index only -> RED (ONLY forward thrust or open palm throws it — waving freely will NOT misfire!)
+    // 4. ONLY Index finger extended -> RED (Gambar 1 = tahan & bebas ayun; Gambar 2 menghadap kamera = LEMPAR!)
     if (hand.indexExt && !hand.middleExt && !hand.ringExt && !hand.pinkyExt) {
       this.dualTimer = 0;
       this.red.active = true;
       this.blue.active = false;
       this.blue.hold = 0;
+      this.blue.wasUp = false;
+      this.blue.aimTimer = 0;
       this.purple.active = false;
       this.closeness = 0;
       this.red.radius = orbScale * 1.05;
-      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, hand.handScale, hand.indexZ, dt);
+      this._trackOrb(this.red, hand.indexTip.x, hand.indexTip.y - orbScale * 0.28, dt);
       this.red.hold += dt;
       this.state = "RED";
 
-      if (this.red.hold >= 0.2) {
-        this.lastSingleType = "red";
-        this.lastSingleTimer = 0.45;
-      }
-
-      if (this._checkForwardThrust(this.red, 0.28)) {
+      if (this._updateCameraAimTrigger(this.red, hand.index, hand.handScale, dt)) {
         this._launchOrb("red", this.red.x, this.red.y);
       }
       return;
     }
 
-    // 6. Middle only -> BLUE (ONLY forward thrust or open palm throws it — waving freely will NOT misfire!)
+    // 5. ONLY Middle finger extended -> BLUE (Gambar 1 = tahan & bebas ayun; Gambar 2 menghadap kamera = LEMPAR!)
     if (hand.middleExt && !hand.indexExt && !hand.ringExt && !hand.pinkyExt) {
       this.dualTimer = 0;
       this.red.active = false;
       this.red.hold = 0;
+      this.red.wasUp = false;
+      this.red.aimTimer = 0;
       this.blue.active = true;
       this.purple.active = false;
       this.closeness = 0;
       this.blue.radius = orbScale * 1.05;
-      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, hand.handScale, hand.middleZ, dt);
+      this._trackOrb(this.blue, hand.middleTip.x, hand.middleTip.y - orbScale * 0.28, dt);
       this.blue.hold += dt;
       this.state = "BLUE";
 
-      if (this.blue.hold >= 0.2) {
-        this.lastSingleType = "blue";
-        this.lastSingleTimer = 0.45;
-      }
-
-      if (this._checkForwardThrust(this.blue, 0.28)) {
+      if (this._updateCameraAimTrigger(this.blue, hand.middle, hand.handScale, dt)) {
         this._launchOrb("blue", this.blue.x, this.blue.y);
       }
       return;
     }
 
+    // Closed fist or unrecognized pose -> clean IDLE (no accidental orbs!)
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
     this.red.hold = 0;
     this.blue.hold = 0;
+    this.red.wasUp = false;
+    this.blue.wasUp = false;
+    this.red.aimTimer = 0;
+    this.blue.aimTimer = 0;
     this.closeness = 0;
     this.state = "IDLE";
   }
@@ -468,15 +487,7 @@ export class GestureController {
     if (hands.length === 0) {
       this.lostHandTimer += dt;
       if (this.lostHandTimer > 0.35) {
-        this.red.active = false;
-        this.blue.active = false;
-        this.purple.active = false;
-        this.red.hold = 0;
-        this.blue.hold = 0;
-        this.purple.hold = 0;
-        this.purple.charge = 0;
-        this.closeness = 0;
-        this.state = "IDLE";
+        this.reset();
       }
       return;
     }
@@ -489,7 +500,9 @@ export class GestureController {
     const avgScale = h2 ? (h1.handScale + h2.handScale) * 0.5 : h1.handScale;
     const orbScale = Math.max(22, Math.min(48, avgScale * 0.25));
     const getTip = (h) => (h.indexExt ? h.indexTip : h.middleExt ? h.middleTip : h.indexTip);
+    const getMainFinger = (h) => (h.indexExt ? h.index : h.middle);
 
+    // 1. HOLLOW PURPLE -> ONLY Purple can be launched in Mode 2 Tangan (via Open Palm or aiming at camera!)
     if (this.state === "PURPLE") {
       this.purple.active = true;
       this.purple.hold += dt;
@@ -501,15 +514,12 @@ export class GestureController {
         ? { x: (t1.x + t2.x) * 0.5, y: (t1.y + t2.y) * 0.5 }
         : { x: t1.x, y: t1.y - orbScale * 0.4 };
 
-      this._trackOrb(this.purple, anchor.x, anchor.y, avgScale, h1.indexZ, dt);
+      this._trackOrb(this.purple, anchor.x, anchor.y, dt);
       this.purple.radius = orbScale * (1.85 + this.purple.charge * 0.72);
 
-      if (this._checkForwardThrust(this.purple, 0.3)) {
-        this._launchOrb("purple", this.purple.x, this.purple.y);
-        return;
-      }
       const anyOpenPalm = hands.some((h) => h.isOpenPalm);
-      if (anyOpenPalm && this.purple.charge >= 0.3) {
+      const aimed = this._updateCameraAimTrigger(this.purple, getMainFinger(h1), avgScale, dt);
+      if ((anyOpenPalm || aimed) && this.purple.charge >= 0.3) {
         this._launchOrb("purple", this.purple.x, this.purple.y);
       }
       return;
@@ -521,8 +531,8 @@ export class GestureController {
       const t2 = h2 ? getTip(h2) : null;
       const midX = t2 ? (t1.x + t2.x) * 0.5 : t1.x;
       const midY = t2 ? (t1.y + t2.y) * 0.5 : t1.y;
-      this._trackOrb(this.red, midX, midY, h1.handScale, h1.indexZ, dt);
-      this._trackOrb(this.blue, midX, midY, h2 ? h2.handScale : h1.handScale, h2 ? h2.indexZ : h1.indexZ, dt);
+      this._trackOrb(this.red, midX, midY, dt);
+      this._trackOrb(this.blue, midX, midY, dt);
       this.closeness = 1;
 
       if (this.mergeTimer >= 0.22) {
@@ -534,15 +544,18 @@ export class GestureController {
         this.purple.alpha = 1;
         this.purple.hold = 0;
         this.purple.charge = 0.25;
-        this.purple.depthHist.length = 0;
+        this.purple.wasUp = true;
+        this.purple.upLen = getMainFinger(h1).len2D || avgScale;
+        this.purple.aimTimer = 0;
         this.state = "PURPLE";
         if (this.onMerge) this.onMerge(midX, midY);
       }
       return;
     }
 
-    const h1Active = h1 && (h1.indexExt || h1.middleExt || h1.extendedCount >= 1);
-    const h2Active = h2 && (h2.indexExt || h2.middleExt || h2.extendedCount >= 1);
+    // Strict check: a closed fist (extendedCount === 0) NEVER spawns Red or Blue!
+    const h1Active = h1 && (h1.indexExt || h1.middleExt);
+    const h2Active = h2 && (h2.indexExt || h2.middleExt);
 
     if (h1Active && h2Active) {
       this.red.active = true;
@@ -552,12 +565,10 @@ export class GestureController {
 
       const t1 = getTip(h1);
       const t2 = getTip(h2);
-      this._trackOrb(this.red, t1.x, t1.y - orbScale * 0.28, h1.handScale, h1.indexZ, dt);
-      this._trackOrb(this.blue, t2.x, t2.y - orbScale * 0.28, h2.handScale, h2.indexZ, dt);
-      this.red.hold += dt;
-      this.blue.hold += dt;
+      this._trackOrb(this.red, t1.x, t1.y - orbScale * 0.28, dt);
+      this._trackOrb(this.blue, t2.x, t2.y - orbScale * 0.28, dt);
 
-      // Mode 2 Tangan: Red & Blue NEVER throw individually — ONLY Hollow Purple can be thrown after merging!
+      // Mode 2 Tangan: Red & Blue NEVER throw individually — bring hands together to merge into Purple!
       const gap = dist2D(this.red, this.blue);
       const mergeThreshold = avgScale * 0.95;
       const maxLinkGap = avgScale * 3.6;
@@ -573,20 +584,17 @@ export class GestureController {
     }
 
     if (h1Active) {
-      // Mode 2 Tangan: Red or Blue on a single hand stays locked (never throws — raise 2nd hand to merge into Purple!)
       const isBlueOnly = h1.middleExt && !h1.indexExt;
       const orb = isBlueOnly ? this.blue : this.red;
       const other = isBlueOnly ? this.red : this.blue;
 
       orb.active = true;
       other.active = false;
-      other.hold = 0;
       this.purple.active = false;
       this.closeness = 0;
       orb.radius = orbScale * 1.05;
       const t1 = getTip(h1);
-      this._trackOrb(orb, t1.x, t1.y - orbScale * 0.28, h1.handScale, isBlueOnly ? h1.middleZ : h1.indexZ, dt);
-      orb.hold += dt;
+      this._trackOrb(orb, t1.x, t1.y - orbScale * 0.28, dt);
       this.state = isBlueOnly ? "BLUE" : "RED";
       return;
     }
@@ -594,8 +602,6 @@ export class GestureController {
     this.red.active = false;
     this.blue.active = false;
     this.purple.active = false;
-    this.red.hold = 0;
-    this.blue.hold = 0;
     this.closeness = 0;
     this.state = "IDLE";
   }
@@ -611,7 +617,7 @@ export class GestureController {
       this.purple.active = false;
       this.closeness = 0;
       this.red.radius = 34;
-      this._trackOrb(this.red, cx, cy, 0, 0, dt);
+      this._trackOrb(this.red, cx, cy, dt);
     } else if (this.demo.step === 1) {
       this.state = "BLUE";
       this.red.active = false;
@@ -619,7 +625,7 @@ export class GestureController {
       this.purple.active = false;
       this.closeness = 0;
       this.blue.radius = 34;
-      this._trackOrb(this.blue, cx, cy, 0, 0, dt);
+      this._trackOrb(this.blue, cx, cy, dt);
     } else if (this.demo.step === 2) {
       this.state = "DUAL";
       this.red.active = true;
@@ -629,8 +635,8 @@ export class GestureController {
       this.blue.radius = 34;
       const sep = this.demo.down ? Math.max(20, this.demo.separation - dt * 180) : 220;
       this.demo.separation = sep;
-      this._trackOrb(this.red, cx - sep * 0.5, cy, 0, 0, dt);
-      this._trackOrb(this.blue, cx + sep * 0.5, cy, 0, 0, dt);
+      this._trackOrb(this.red, cx - sep * 0.5, cy, dt);
+      this._trackOrb(this.blue, cx + sep * 0.5, cy, dt);
       this.closeness = Math.max(0, Math.min(1, 1 - (sep - 24) / 210));
       if (sep <= 26) {
         this.demo.step = 3;
@@ -651,7 +657,7 @@ export class GestureController {
       this.purple.active = true;
       this.purple.charge = Math.min(1, this.purple.charge + dt * 1.2);
       this.purple.radius = 58 + this.purple.charge * 28;
-      this._trackOrb(this.purple, cx, cy, 0, 0, dt);
+      this._trackOrb(this.purple, cx, cy, dt);
     }
   }
 
